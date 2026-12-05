@@ -33,7 +33,10 @@ RUN apt-get update \
 
 WORKDIR /app
 COPY scripts/market_data/requirements.txt scripts/market_data/requirements.txt
-RUN python3 -m pip install --no-cache-dir -r scripts/market_data/requirements.txt
+# 与 Maven 一致默认走国内镜像，海外构建可用 --build-arg PIP_INDEX_URL=https://pypi.org/simple 覆盖
+ARG PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/
+RUN python3 -m pip install --no-cache-dir --default-timeout=120 \
+    --index-url "$PIP_INDEX_URL" -r scripts/market_data/requirements.txt
 
 COPY --from=builder /workspace/app.jar apex-be/app.jar
 COPY scripts/market_data scripts/market_data
