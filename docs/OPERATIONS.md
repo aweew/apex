@@ -120,6 +120,7 @@ mvn package
 
 cd ..
 git diff --check
+bash scripts/deploy-cloud.test.sh
 bash scripts/deploy-nas.test.sh
 ```
 
@@ -128,6 +129,10 @@ bash scripts/deploy-nas.test.sh
 ```bash
 # 本地后端
 curl --fail http://127.0.0.1:8080/apex/api/health
+
+# 云服务器
+docker compose --env-file .env.cloud -f docker-compose.cloud.yml ps
+curl --fail http://127.0.0.1:8088/apex/api/health
 
 # NAS 生产环境
 docker compose --env-file .env.production -f docker-compose.prod.yml ps
@@ -140,7 +145,7 @@ curl --fail http://127.0.0.1:8088/apex/api/health
 
 ### 页面能打开，但请求失败或 502
 
-本地先确认后端健康检查；生产先确认 `backend` 为 `healthy`。前端 API 必须使用 `/apex`，生产 Nginx 会代理给后端；不要让浏览器直连 NAS 的 `8080`。
+本地先确认后端健康检查；生产先确认 `backend` 为 `healthy`。前端 API 必须使用 `/apex`，生产 Nginx 会代理给后端；不要让浏览器直连 `8080`。
 
 ### 后端启动时 Flyway 失败
 

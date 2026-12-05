@@ -91,12 +91,14 @@ apex/
 ├── apex-be/                 # Spring Boot 后端、Flyway 迁移和后端测试
 ├── apex-fe/                 # Vue Web 前端、组件和前端测试
 ├── apex-mini/               # 微信小程序端
-├── docs/                    # 架构、操作和 NAS 部署文档
+├── docs/                    # 架构、操作、云服务器和 NAS 部署文档
 ├── integrations/openclaw/   # OpenClaw Skill 与部署配置
 ├── scripts/market_data/     # 行情、资讯、资金和板块同步脚本
 ├── docker-compose.yml       # 本地 MySQL 与 Redis
-├── docker-compose.prod.yml  # 生产前端、后端与 Redis 编排
-└── .env.production.example  # 生产环境变量模板
+├── docker-compose.cloud.yml # 云服务器 MySQL、Redis、前端与后端
+├── docker-compose.prod.yml  # NAS 前端、后端与 Redis，复用外部 MySQL
+├── .env.cloud.example       # 云服务器环境变量模板
+└── .env.production.example  # NAS 环境变量模板
 ```
 
 ## 快速开始
@@ -180,7 +182,7 @@ npm run dev
 | 生产环境 | `.env.production` | 从 `.env.production.example` 复制，保存 MySQL、Redis、JWT、AI 和 Bot 配置 |
 | 后端公共默认值 | `apex-be/src/main/resources/application.yml` | 端口、上下文路径、Flyway、SpringDoc 和业务配置默认值 |
 
-生产环境至少必须替换 `MYSQL_PASSWORD`、`REDIS_PASSWORD` 和 `APEX_JWT_SECRET`。不要提交 `.env.production`、`application-local.yml`、API Key、Cookie、Token 或真实持仓导出文件。
+云服务器至少必须替换 `MYSQL_ROOT_PASSWORD`、`MYSQL_PASSWORD`、`REDIS_PASSWORD` 和 `APEX_JWT_SECRET`。不要提交 `.env.cloud`、`.env.production`、`application-local.yml`、API Key、Cookie、Token 或真实持仓导出文件。
 
 ## 开发与测试
 
@@ -204,6 +206,7 @@ cd apex-be
 
 ```bash
 git diff --check
+bash scripts/deploy-cloud.test.sh
 bash scripts/deploy-nas.test.sh
 docker compose config --quiet
 ```
@@ -212,17 +215,17 @@ docker compose config --quiet
 
 ## 生产部署
 
-生产编排使用 `docker-compose.prod.yml` 运行前端、后端和 Redis，并复用外部 MySQL。前端默认发布到宿主机 `8088` 端口，后端只在 Docker 网络内提供服务。
+云服务器使用 `docker-compose.cloud.yml` 在同一网络内运行 MySQL、Redis、后端和前端。只把前端发布到宿主机 `8088`，不要放行 `3306`、`6379` 或 `8080`。
 
 ```bash
-cp .env.production.example .env.production
+cp .env.cloud.example .env.cloud
 
 # 修改所有 change_me 配置后执行
-sh scripts/deploy-nas.sh --check
-sh scripts/deploy-nas.sh
+sh scripts/deploy-cloud.sh --check
+sh scripts/deploy-cloud.sh
 ```
 
-部署前请完成数据库备份、Docker 网络检查、密钥配置和反向代理设置。详细步骤、升级、回滚和排障见 [NAS 部署指南](docs/NAS_DEPLOYMENT.md)。
+部署前请完成安全组、密钥和数据库备份设置。详细步骤见 [云服务器部署指南](docs/CLOUD_DEPLOYMENT.md)。NAS 仍复用外部 MySQL，步骤见 [NAS 部署指南](docs/NAS_DEPLOYMENT.md)。
 
 ## 文档导航
 
@@ -232,7 +235,8 @@ sh scripts/deploy-nas.sh
 | [市场行为信号中心设计](docs/plans/2026-09-03-signal-engine-design.md) | Signal Engine、规则 DSL、生命周期、行为链、回测与分期实施方案 |
 | [市场行为信号中心使用指南](docs/SIGNAL_CENTER_GUIDE.md) | 首次使用、页面区域、评分口径、阅读顺序与异常排查 |
 | [操作指引](docs/OPERATIONS.md) | 本地初始化、首轮数据准备、日常使用、验收与常见问题 |
-| [NAS 部署](docs/NAS_DEPLOYMENT.md) | 生产配置、构建发布、备份恢复和故障排查 |
+| [云服务器部署](docs/CLOUD_DEPLOYMENT.md) | 云服务器编排、安全组、构建发布、备份和故障排查 |
+| [NAS 部署](docs/NAS_DEPLOYMENT.md) | NAS 外部 MySQL、构建发布、备份恢复和故障排查 |
 | [后端说明](apex-be/README.md) | 后端分层、接口域、数据库迁移和构建方式 |
 | [前端说明](apex-fe/README.md) | 前端目录、开发命令、API 地址和路由模块 |
 | [行情脚本](scripts/market_data/README.md) | Python 同步脚本、依赖和数据口径 |

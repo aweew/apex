@@ -27,6 +27,7 @@ logs/
 # Env overrides (keep .env.development example values only if non-secret)
 /.env
 /.env.production
+/.env.cloud
 **/.env.local
 **/.env.*.local
 scripts/market_data/.env

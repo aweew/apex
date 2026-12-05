@@ -1,0 +1,145 @@
+services:
+  mysql:
+    container_name: apex-mysql
+    image: mysql:8.0
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-apex}
+      MYSQL_USER: ${MYSQL_USER:?Set MYSQL_USER}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Set MYSQL_PASSWORD}
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+      - --default-authentication-plugin=mysql_native_password
+    volumes:
+      - apex-mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 40s
+
+  redis:
+    container_name: apex-redis
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD}
+    command: ["sh", "-c", "redis-server --appendonly yes --requirepass \"$$REDIS_PASSWORD\""]
+    volumes:
+      - apex-redis-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" ping | grep PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  backend:
+    container_name: apex-be
+    build:
+      context: .
+      dockerfile: apex-be/Dockerfile
+    image: apex-backend:latest
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:--Xms256m -Xmx1024m}
+      SPRING_PROFILES_ACTIVE: prod
+      APEX_API_DOCS_ENABLED: ${APEX_API_DOCS_ENABLED:-false}
+      APEX_CORS_ALLOWED_ORIGIN_PATTERNS: ${APEX_CORS_ALLOWED_ORIGIN_PATTERNS:-http://localhost:8088}
+      APEX_SCHEDULER_ENABLED: ${APEX_SCHEDULER_ENABLED:-true}
+      APEX_CLOSE_DECISION_ENABLED: ${APEX_CLOSE_DECISION_ENABLED:-true}
+      SPRING_DATASOURCE_URL: jdbc:p6spy:mysql://${MYSQL_HOST:?Set MYSQL_HOST}:${MYSQL_PORT:-3306}/${MYSQL_DATABASE:-apex}?useUnicode=true&characterEncoding=UTF-8&connectionCollation=utf8mb4_0900_ai_ci&zeroDateTimeBehavior=convertToNull&useSSL=false&serverTimezone=GMT%2B8&autoReconnect=true&rewriteBatchedStatements=true&allowPublicKeyRetrieval=true
+      SPRING_DATASOURCE_USERNAME: ${MYSQL_USER:?Set MYSQL_USER}
+      SPRING_DATASOURCE_PASSWORD: ${MYSQL_PASSWORD:?Set MYSQL_PASSWORD}
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_DATA_REDIS_PORT: 6379
+      SPRING_DATA_REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD}
+      SA_TOKEN_JWT_SECRET_KEY: ${APEX_JWT_SECRET:?Set APEX_JWT_SECRET}
+      APEX_AI_ENABLED: ${APEX_AI_ENABLED:-false}
+      APEX_AI_BASE_URL: ${APEX_AI_BASE_URL:-https://api.moonshot.cn/v1}
+      APEX_AI_API_KEY: ${APEX_AI_API_KEY:-}
+      APEX_AI_MODEL: ${APEX_AI_MODEL:-kimi-k2.6}
+      APEX_HITHINK_ENABLED: ${APEX_HITHINK_ENABLED:-false}
+      HITHINK_FINANCE_API_KEY: ${HITHINK_FINANCE_API_KEY:-}
+      APEX_HITHINK_BASE_URL: ${APEX_HITHINK_BASE_URL:-https://fuyao.aicubes.cn}
+      APEX_HITHINK_TIMEOUT_MS: ${APEX_HITHINK_TIMEOUT_MS:-10000}
+      APEX_HITHINK_BATCH_SIZE: ${APEX_HITHINK_BATCH_SIZE:-50}
+      APEX_BOT_ENABLED: ${APEX_BOT_ENABLED:-false}
+      APEX_BOT_CLIENT_KEY: ${APEX_BOT_CLIENT_KEY:-}
+      APEX_BOT_CLIENT_SECRET: ${APEX_BOT_CLIENT_SECRET:-}
+      APEX_BOT_APEX_USER_ID: ${APEX_BOT_APEX_USER_ID:-}
+      APEX_BOT_EXTERNAL_USER_ID: ${APEX_BOT_EXTERNAL_USER_ID:-}
+      APEX_BOT_TIMESTAMP_TOLERANCE_SECONDS: ${APEX_BOT_TIMESTAMP_TOLERANCE_SECONDS:-300}
+      APEX_BOT_NOTIFICATION_COOLDOWN_SECONDS: ${APEX_BOT_NOTIFICATION_COOLDOWN_SECONDS:-1800}
+      APEX_BOT_MOVER_THRESHOLD: ${APEX_BOT_MOVER_THRESHOLD:-5}
+      APEX_BOT_WATCHLIST_GROUP: ${APEX_BOT_WATCHLIST_GROUP:-我的自选}
+      APEX_BOT_MORNING_BRIEFING_ENABLED: ${APEX_BOT_MORNING_BRIEFING_ENABLED:-true}
+      APEX_BOT_MORNING_BRIEFING_SYMBOLS: ${APEX_BOT_MORNING_BRIEFING_SYMBOLS:-usIXIC,usDJI,usINX,hkHSI,hkHSTECH,usMSFT,usAAPL,usAMZN,usGOOG,usMETA,usTSLA,usSPCX,usNVDA,usAMD,usAVGO,usARM,usMRVL,usMU,usSKHY,usSNDK,usWDC,usSTX,usTSM,usGFS,usASML,usAMAT,usLRCX,usKLAC,usSNPS,usCDNS,usQCOM,usINTC,usTXN,usADI,usNXPI,usON,usBABA,usPDD}
+      APEX_BOT_MORNING_BRIEFING_INDEX_SYMBOLS: ${APEX_BOT_MORNING_BRIEFING_INDEX_SYMBOLS:-usIXIC,usDJI,usINX}
+      APEX_BOT_MORNING_BRIEFING_ASIA_INDEX_SYMBOLS: ${APEX_BOT_MORNING_BRIEFING_ASIA_INDEX_SYMBOLS:-hkHSI,hkHSTECH}
+      APEX_BOT_MORNING_BRIEFING_STAR_SYMBOLS: ${APEX_BOT_MORNING_BRIEFING_STAR_SYMBOLS:-usMSFT,usAAPL,usAMZN,usGOOG,usMETA,usTSLA,usSPCX,usNVDA,usAMD,usAVGO,usARM,usMRVL,usMU,usSKHY,usSNDK,usWDC,usSTX,usTSM,usGFS,usASML,usAMAT,usLRCX,usKLAC,usSNPS,usCDNS,usQCOM,usINTC,usTXN,usADI,usNXPI,usON,usBABA,usPDD}
+      APEX_BOT_MORNING_BRIEFING_STAR_QUOTE_LIMIT: ${APEX_BOT_MORNING_BRIEFING_STAR_QUOTE_LIMIT:-8}
+      APEX_BOT_MORNING_BRIEFING_TECHNOLOGY_GIANTS_SYMBOLS: ${APEX_BOT_MORNING_BRIEFING_TECHNOLOGY_GIANTS_SYMBOLS:-usMSFT,usAAPL,usAMZN,usGOOG,usMETA,usTSLA,usSPCX}
+      APEX_BOT_MORNING_BRIEFING_AI_CHIP_SYMBOLS: ${APEX_BOT_MORNING_BRIEFING_AI_CHIP_SYMBOLS:-usNVDA,usAMD,usAVGO,usARM,usMRVL}
+      APEX_BOT_MORNING_BRIEFING_STORAGE_SYMBOLS: ${APEX_BOT_MORNING_BRIEFING_STORAGE_SYMBOLS:-usMU,usSKHY,usSNDK,usWDC,usSTX}
+      APEX_BOT_MORNING_BRIEFING_WAFER_MANUFACTURING_SYMBOLS: ${APEX_BOT_MORNING_BRIEFING_WAFER_MANUFACTURING_SYMBOLS:-usTSM,usGFS}
+      APEX_BOT_MORNING_BRIEFING_SEMICONDUCTOR_EQUIPMENT_SYMBOLS: ${APEX_BOT_MORNING_BRIEFING_SEMICONDUCTOR_EQUIPMENT_SYMBOLS:-usASML,usAMAT,usLRCX,usKLAC}
+      APEX_BOT_MORNING_BRIEFING_EDA_IP_SYMBOLS: ${APEX_BOT_MORNING_BRIEFING_EDA_IP_SYMBOLS:-usSNPS,usCDNS}
+      APEX_BOT_MORNING_BRIEFING_ANALOG_AUTOMOTIVE_CHIP_SYMBOLS: ${APEX_BOT_MORNING_BRIEFING_ANALOG_AUTOMOTIVE_CHIP_SYMBOLS:-usQCOM,usINTC,usTXN,usADI,usNXPI,usON}
+      APEX_BOT_MORNING_BRIEFING_CHINA_CONCEPT_SYMBOLS: ${APEX_BOT_MORNING_BRIEFING_CHINA_CONCEPT_SYMBOLS:-usBABA,usPDD}
+      APEX_BOT_WECLAW_ENABLED: ${APEX_BOT_WECLAW_ENABLED:-false}
+      APEX_BOT_WECLAW_BASE_URL: ${APEX_BOT_WECLAW_BASE_URL:-}
+      APEX_BOT_WECLAW_RECIPIENT: ${APEX_BOT_WECLAW_RECIPIENT:-}
+      APEX_BOT_WECLAW_API_TOKEN: ${APEX_BOT_WECLAW_API_TOKEN:-}
+      APEX_BOT_WECLAW_TIMEOUT_MS: ${APEX_BOT_WECLAW_TIMEOUT_MS:-5000}
+      APEX_MX_OUTPUT_DIR: /app/.mx_output
+      APEX_SYNC_PROGRESS_DIR: /app/.mx_output/sync_progress
+      APEX_HOT_PYTHON_CMD: python3
+      APEX_HOT_SCRIPT_PATH: /app/scripts/market_data/sync_hot.py
+      APEX_NEWS_PYTHON_CMD: python3
+      APEX_NEWS_SCRIPT_PATH: /app/scripts/market_data/sync_news.py
+      APEX_INDEX_PYTHON_CMD: python3
+      APEX_INDEX_SCRIPT_PATH: /app/scripts/market_data/sync_index.py
+      APEX_SECTOR_PYTHON_CMD: python3
+      APEX_SECTOR_SCRIPT_PATH: /app/scripts/market_data/sync_sector.py
+      APEX_SYNC_PYTHON_CMD: python3
+      APEX_SYNC_SCRIPT_DIR: /app/scripts/market_data
+    volumes:
+      - apex-output:/app/.mx_output
+      - apex-logs:/app/apex-be/logs
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://localhost:8080/apex/api/health/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 12
+      start_period: 40s
+
+  frontend:
+    container_name: apex-fe
+    build:
+      context: ./apex-fe
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE: /apex
+    image: apex-frontend:latest
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "${APEX_HTTP_BIND:-0.0.0.0}:${APEX_HTTP_PORT:-8088}:80"
+
+volumes:
+  apex-mysql-data:
+  apex-redis-data:
+  apex-output:
+  apex-logs:

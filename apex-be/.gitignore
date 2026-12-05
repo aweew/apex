@@ -36,3 +36,5 @@ build/
 ### Local secrets ###
 **/application-local.yml
 **/application-local.yaml
+
+.env

@@ -39,7 +39,7 @@ flowchart LR
 
 ![Apex 应用架构图](https://image.aweew.com/apex/apex%20%E6%9E%B6%E6%9E%84.png)
 
-开发模式中，Vite 将 `/apex` 代理到 `127.0.0.1:8080`；生产模式中，Nginx 托管前端静态文件，并将同一路径反向代理给后端。因此浏览器始终使用同源的 `/apex` API，不应直接配置 NAS 的后端端口。
+开发模式中，Vite 将 `/apex` 代理到 `127.0.0.1:8080`；生产模式中，Nginx 托管前端静态文件，并将同一路径反向代理给后端。因此浏览器始终使用同源的 `/apex` API，不应直接配置后端端口。
 
 ## 核心数据流
 
@@ -98,6 +98,6 @@ flowchart TD
 
 ## 部署拓扑
 
-生产 Compose 包含 `frontend`、`backend`、`redis`。`frontend` 将宿主机 `8088` 映射到容器 `80`；`backend` 只加入内部网络和外部 MySQL Docker 网络，不向 NAS 主机暴露 `8080`。公网上的 HTTP/TLS、域名和重定向属于 DSM 或最外层反向代理，不能通过修改前端容器 Nginx 配置来替代。
+云服务器使用 `docker-compose.cloud.yml`，在同一网络内运行 `frontend`、`backend`、`redis` 和 `mysql`。只发布前端端口，默认是宿主机 `8088`；MySQL、Redis 和后端 `8080` 不发布到宿主机。NAS 仍使用 `docker-compose.prod.yml`，复用外部 MySQL，不在该编排中创建数据库。公网上的 HTTP/TLS、域名和重定向属于云安全组或最外层反向代理，不能通过修改前端容器 Nginx 配置来替代。
 
-详细配置和验证步骤见 [NAS 部署](NAS_DEPLOYMENT.md)。
+详细步骤见 [云服务器部署](CLOUD_DEPLOYMENT.md) 和 [NAS 部署](NAS_DEPLOYMENT.md)。
