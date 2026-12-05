@@ -98,7 +98,7 @@ if [ -n "${DOCKER_CALL_LOG:-}" ]; then
     echo "$*" >>"$DOCKER_CALL_LOG"
 fi
 case "$1" in
-    info)
+    info|network)
         exit 0
         ;;
     compose)
@@ -197,6 +197,39 @@ PATH="$MOCK_BIN:$PATH" APEX_ENV_FILE="$VALID_ENV" \
     || fail "frontend-only deployment failed"
 grep -q 'up -d --build --no-deps frontend$' "$FRONTEND_DOCKER_LOG" || fail "frontend-only deployment selected wrong services"
 grep -q 'http://127.0.0.1:8088/$' "$FRONTEND_CURL_LOG" || fail "frontend-only deployment did not verify the homepage"
+
+INFRA_COMPOSE="$SCRIPT_DIR/../docker-compose.infra.yml"
+test -f "$INFRA_COMPOSE" || fail "infra compose file is missing"
+if grep -q 'container_name: apex-mysql' "$INFRA_COMPOSE"; then
+    fail "infra compose must reuse the shared MySQL"
+fi
+if grep -q 'ports:' "$INFRA_COMPOSE"; then
+    fail "infra compose must not publish host ports"
+fi
+
+INFRA_ENV="$TEST_DIR/infra.env"
+grep -v '^MYSQL_ROOT_PASSWORD=' "$VALID_ENV" >"$INFRA_ENV"
+echo 'APEX_STACK=infra' >>"$INFRA_ENV"
+INFRA_DOCKER_LOG="$TEST_DIR/infra-docker.log"
+INFRA_CURL_LOG="$TEST_DIR/infra-curl.log"
+PATH="$MOCK_BIN:$PATH" APEX_ENV_FILE="$INFRA_ENV" \
+    DOCKER_CALL_LOG="$INFRA_DOCKER_LOG" CURL_CALL_LOG="$INFRA_CURL_LOG" \
+    sh "$DEPLOY_SCRIPT" >"$TEST_DIR/infra.log" 2>&1 \
+    || fail "infra deployment failed"
+grep -q 'network inspect infra_shared$' "$INFRA_DOCKER_LOG" || fail "infra deployment did not check the shared network"
+grep -q 'docker-compose.infra.yml up -d --build$' "$INFRA_DOCKER_LOG" || fail "infra deployment used the wrong compose file"
+grep -q 'exec -T frontend wget -q -O /dev/null http://127.0.0.1/apex/api/health$' "$INFRA_DOCKER_LOG" \
+    || fail "infra deployment did not verify the API through the frontend"
+test ! -s "$INFRA_CURL_LOG" || fail "infra deployment should not probe a host port"
+
+INFRA_BE_LOG="$TEST_DIR/infra-be-docker.log"
+PATH="$MOCK_BIN:$PATH" APEX_ENV_FILE="$INFRA_ENV" \
+    DOCKER_CALL_LOG="$INFRA_BE_LOG" CURL_CALL_LOG="$INFRA_CURL_LOG" \
+    sh "$DEPLOY_SCRIPT" --be >"$TEST_DIR/infra-be.log" 2>&1 \
+    || fail "infra backend-only deployment failed"
+if grep -q 'up -d mysql redis' "$INFRA_BE_LOG"; then
+    fail "infra backend-only deployment must not start bundled MySQL or Redis"
+fi
 
 ROOT_LAYOUT="$TEST_DIR/root-layout"
 mkdir -p "$ROOT_LAYOUT"

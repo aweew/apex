@@ -152,3 +152,25 @@ docker compose --env-file .env.cloud -f docker-compose.cloud.yml logs --tail=120
 
 确认 `backend` 为 healthy。生产环境的前端 API 地址固定为 `/apex`，不要改成
 服务器的 `8080`。
+
+## 7. 复用服务器 infra 编排
+
+服务器已运行 `infra` 编排（`infra-mysql`、`infra-redis`、`infra-nginx`，共享网络
+`infra_shared`）时，使用 `docker-compose.infra.yml`，只启动 Apex 后端和前端。
+在 `.env.cloud` 中设置：
+
+```dotenv
+APEX_STACK=infra
+INFRA_DOCKER_NETWORK=infra_shared
+MYSQL_HOST=mysql
+MYSQL_USER=apex_app
+MYSQL_PASSWORD=apex_app 账号密码
+REDIS_PASSWORD=infra-redis 的密码
+REDIS_DATABASE=4
+APEX_CORS_ALLOWED_ORIGIN_PATTERNS=https://apex.aweew.com
+```
+
+`apex` 库和 `apex_app` 账号需要在 `infra-mysql` 中预先创建，账号只授权 `apex.*`。
+前端容器 `apex-fe` 不发布宿主机端口，由 `infra/nginx/conf.d/apex.conf` 按容器名转发。
+部署脚本在该模式下不要求 `MYSQL_ROOT_PASSWORD`，部署后在前端容器内验证
+`/apex/api/health`。

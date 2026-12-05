@@ -15,6 +15,7 @@ ENV_FILE=${APEX_ENV_FILE:-"$PROJECT_DIR/.env.cloud"}
 COMPOSE_FILE="$PROJECT_DIR/docker-compose.cloud.yml"
 MODE=update
 DEPLOY_TARGET=all
+APEX_STACK=cloud
 
 log() {
     echo "[Apex 日志] $*"
@@ -58,13 +59,21 @@ show_logs() {
     log "最近的容器日志:"
     case "$DEPLOY_TARGET" in
         backend)
-            compose logs --tail=120 backend mysql redis 2>&1 || true
+            if [ "$APEX_STACK" = "infra" ]; then
+                compose logs --tail=120 backend 2>&1 || true
+            else
+                compose logs --tail=120 backend mysql redis 2>&1 || true
+            fi
             ;;
         frontend)
             compose logs --tail=120 frontend 2>&1 || true
             ;;
         *)
-            compose logs --tail=120 backend frontend mysql redis 2>&1 || true
+            if [ "$APEX_STACK" = "infra" ]; then
+                compose logs --tail=120 backend frontend 2>&1 || true
+            else
+                compose logs --tail=120 backend frontend mysql redis 2>&1 || true
+            fi
             ;;
     esac
 }
@@ -201,15 +210,31 @@ if grep -q '=change_me' "$ENV_FILE"; then
     fail "$ENV_FILE 仍包含 change_me，请先替换所有占位密钥"
 fi
 
+APEX_STACK=$(read_env APEX_STACK)
+APEX_STACK=${APEX_STACK:-cloud}
+case "$APEX_STACK" in
+    cloud)
+        ;;
+    infra)
+        COMPOSE_FILE="$PROJECT_DIR/docker-compose.infra.yml"
+        [ -f "$COMPOSE_FILE" ] || fail "未找到 $COMPOSE_FILE"
+        ;;
+    *)
+        fail "APEX_STACK 只支持 cloud 或 infra: $APEX_STACK"
+        ;;
+esac
+
 require_env MYSQL_HOST
-require_env MYSQL_ROOT_PASSWORD
+if [ "$APEX_STACK" = "cloud" ]; then
+    require_env MYSQL_ROOT_PASSWORD
+fi
 require_env MYSQL_USER
 require_env MYSQL_PASSWORD
 require_env REDIS_PASSWORD
 require_env APEX_JWT_SECRET
 
 mysql_host=$(read_env MYSQL_HOST)
-[ "$mysql_host" = "mysql" ] || fail "云服务器部署使用编排内的 MySQL，MYSQL_HOST 必须为 mysql"
+[ "$mysql_host" = "mysql" ] || fail "MySQL 按 Docker 服务名访问，MYSQL_HOST 必须为 mysql"
 
 jwt_secret=$(read_env APEX_JWT_SECRET)
 [ "${#jwt_secret}" -ge 32 ] || fail "APEX_JWT_SECRET 至少需要 32 个字符"
@@ -218,6 +243,13 @@ command -v docker >/dev/null 2>&1 || fail "未安装 docker"
 docker info >/dev/null 2>&1 || fail "Docker daemon 未运行或当前用户无访问权限"
 docker compose version >/dev/null 2>&1 || fail "未安装 Docker Compose v2"
 
+if [ "$APEX_STACK" = "infra" ]; then
+    infra_network=$(read_env INFRA_DOCKER_NETWORK)
+    infra_network=${infra_network:-infra_shared}
+    docker network inspect "$infra_network" >/dev/null 2>&1 \
+        || fail "未找到共享网络 ${infra_network}，请先启动 infra 编排"
+fi
+
 compose config --quiet || fail "云服务器 Compose 配置无效"
 log "配置与依赖检查通过"
 
@@ -225,13 +257,15 @@ if [ "$MODE" = "check" ]; then
     exit 0
 fi
 
-log "构建并启动生产服务: $DEPLOY_TARGET"
+log "构建并启动生产服务: $DEPLOY_TARGET ($APEX_STACK)"
 case "$DEPLOY_TARGET" in
     backend)
-        compose up -d mysql redis || {
-            show_logs
-            fail "Docker Compose 启动失败"
-        }
+        if [ "$APEX_STACK" = "cloud" ]; then
+            compose up -d mysql redis || {
+                show_logs
+                fail "Docker Compose 启动失败"
+            }
+        fi
         compose up -d --build --no-deps backend || {
             show_logs
             fail "Docker Compose 启动失败"
@@ -266,6 +300,20 @@ esac
 
 if [ "$DEPLOY_TARGET" = "backend" ]; then
     log "部署成功: backend"
+    exit 0
+fi
+
+if [ "$APEX_STACK" = "infra" ]; then
+    if [ "$DEPLOY_TARGET" = "frontend" ]; then
+        health_path=/
+    else
+        health_path=/apex/api/health
+    fi
+    if ! compose exec -T frontend wget -q -O /dev/null "http://127.0.0.1${health_path}"; then
+        show_logs
+        fail "容器已启动，但前端容器内无法访问 ${health_path}"
+    fi
+    log "部署成功，请通过 infra-nginx 网关配置的域名访问"
     exit 0
 fi
 
