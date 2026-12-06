@@ -425,6 +425,8 @@ def to_bar_rows(code: str, df, source: str = SOURCE) -> List[Tuple]:
                 data = data.rename(columns={cand: "date"})
                 break
 
+    # 新浪 stock_zh_a_daily 的 turnover 是小数（0.0184），库里按百分数（1.84）存
+    turnover_scale = 100.0 if source == "akshare-sina" else 1.0
     rows: List[Tuple] = []
     for _, r in data.iterrows():
         trade_date = r.get("date")
@@ -448,11 +450,15 @@ def to_bar_rows(code: str, df, source: str = SOURCE) -> List[Tuple]:
                 _num(r.get("volume")),
                 _num(r.get("amount")),
                 pct,
-                _num(r.get("turnover")),
+                _scaled(_num(r.get("turnover")), turnover_scale),
                 source,
             )
         )
     return rows
+
+
+def _scaled(v, scale: float):
+    return None if v is None else round(v * scale, 4)
 
 
 def _num(v):
