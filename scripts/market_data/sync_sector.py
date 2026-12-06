@@ -1006,10 +1006,12 @@ def sync_cons_types(
     codes: Sequence[str],
     sleep_s: float,
     limit: Optional[int],
-) -> Dict[str, int]:
+) -> Tuple[Dict[str, int], List[str]]:
+    """返回 (各类型落库成分股数, 失败的 类型/板块代码 列表)。"""
     trade_date = resolve_trade_date()
     synced_at = datetime.now()
     result: Dict[str, int] = {}
+    failed: List[str] = []
     print(f"板块成分落库交易日={trade_date}")
     for board_type in types:
         metas = resolve_sector_meta(conn, board_type, codes)
@@ -1025,11 +1027,12 @@ def sync_cons_types(
                 print(f"[{idx}/{len(metas)}] {bt} {code} {name} 成分股数={n}")
             except Exception as ex:
                 conn.rollback()
+                failed.append(f"{bt}/{code}")
                 print(f"[{idx}/{len(metas)}] {bt} {code} 同步失败，异常={ex}", file=sys.stderr)
             if sleep_s > 0:
                 time.sleep(sleep_s)
         result[board_type] = total
-    return result
+    return result, failed
 
 
 def parse_types(raw: str) -> List[str]:
@@ -1064,6 +1067,7 @@ def main() -> None:
     codes = [c for c in codes if c]
 
     conn = db_conn()
+    cons_failed: List[str] = []
     try:
         name_map = load_name_map(conn)
         if args.mode in ("list", "quote", "all"):
@@ -1074,10 +1078,15 @@ def main() -> None:
                 print("全量模式跳过全部成分股；请用 --mode cons --codes BKxxxx 或 --limit N")
             else:
                 lim = args.limit if args.limit > 0 else None
-                sync_cons_types(conn, types, codes, args.sleep, lim)
-        print("全部完成")
+                _, cons_failed = sync_cons_types(conn, types, codes, args.sleep, lim)
     finally:
         conn.close()
+    if cons_failed:
+        # 单个板块失败只记录不中断，但退出码必须非 0，调度面板才不会把它记成成功
+        preview = "，".join(cons_failed[:20]) + ("…" if len(cons_failed) > 20 else "")
+        print(f"成分股同步有 {len(cons_failed)} 个板块失败：{preview}", file=sys.stderr)
+        sys.exit(1)
+    print("全部完成")
 
 
 if __name__ == "__main__":

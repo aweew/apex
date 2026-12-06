@@ -2,6 +2,7 @@ import unittest
 from decimal import Decimal
 import sys
 import types
+import unittest.mock
 from unittest.mock import patch
 
 pymysql_stub = types.ModuleType("pymysql")
@@ -52,6 +53,36 @@ class SyncSectorConstituentTest(unittest.TestCase):
         })
 
         self.assertIsNone(result)
+
+
+    def test_fetch_constituents_routes_sina_codes_to_sina(self):
+        import sina_market
+
+        with patch.object(sina_market, "fetch_constituents", return_value=[]) as sina_fetch, \
+                patch.object(sync_sector, "_fetch_em_constituents") as em_fetch:
+            sync_sector.fetch_constituents("INDUSTRY", "new_blhy", "玻璃行业")
+
+        sina_fetch.assert_called_once_with("new_blhy")
+        em_fetch.assert_not_called()
+
+    def test_sync_cons_types_reports_failed_boards(self):
+        conn = unittest.mock.MagicMock()
+        metas = [("new_a", "A", "INDUSTRY"), ("new_b", "B", "INDUSTRY")]
+
+        def fake_fetch(bt, code, name):
+            if code == "new_b":
+                raise RuntimeError("blocked")
+            return [{"stock_code": "600000"}]
+
+        with patch.object(sync_sector, "resolve_trade_date", return_value=None), \
+                patch.object(sync_sector, "resolve_sector_meta", return_value=metas), \
+                patch.object(sync_sector, "fetch_constituents", side_effect=fake_fetch), \
+                patch.object(sync_sector, "replace_constituents", return_value=1):
+            result, failed = sync_sector.sync_cons_types(conn, ["INDUSTRY"], [], 0, None)
+
+        self.assertEqual({"INDUSTRY": 1}, result)
+        self.assertEqual(["INDUSTRY/new_b"], failed)
+        conn.rollback.assert_called_once()
 
 
 if __name__ == "__main__":
