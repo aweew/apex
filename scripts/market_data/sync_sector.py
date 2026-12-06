@@ -57,6 +57,14 @@ EM_CLIST_HOSTS = (
     "https://17.push2.eastmoney.com/api/qt/clist/get",
     "https://39.push2.eastmoney.com/api/qt/clist/get",
 )
+# 本进程内东财 clist 全部节点在连接层被拒时置位，后续类型直接走降级，避免重复等待
+_em_clist_blocked = False
+
+
+class EmClistBlockedError(RuntimeError):
+    """东财 clist 全部节点在连接层拒绝"""
+
+
 EM_HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -236,9 +244,13 @@ def _fetch_em_clist(fs: str) -> List[Dict[str, Any]]:
         "fields": fields,
         "_": str(int(time.time() * 1000)),
     }
+    global _em_clist_blocked
+    if _em_clist_blocked:
+        raise EmClistBlockedError("东财 clist 本轮已判定连接被拒，跳过直连")
     last_err = None
     session = requests.Session()
     session.headers.update(EM_HEADERS)
+    refused_hosts = 0
 
     for host in EM_CLIST_HOSTS:
         for attempt in range(3):
@@ -277,10 +289,19 @@ def _fetch_em_clist(fs: str) -> List[Dict[str, Any]]:
                 if rows:
                     print(f"板块列表拉取成功，服务地址={host.split('//')[1].split('/')[0]}，行数={len(rows)}")
                     return rows
+            except requests.exceptions.ConnectionError as ex:
+                # 连接层被拒（RemoteDisconnected 等）重试同一节点无效，直接换节点
+                last_err = ex
+                refused_hosts += 1
+                print(f"板块列表拉取失败，服务地址={host}，连接被拒，换下一个节点，异常={ex}", file=sys.stderr)
+                break
             except Exception as ex:
                 last_err = ex
                 print(f"板块列表拉取失败，服务地址={host}，尝试次数={attempt + 1}，异常={ex}", file=sys.stderr)
                 time.sleep(1.5 * (attempt + 1))
+    if refused_hosts == len(EM_CLIST_HOSTS):
+        _em_clist_blocked = True
+        raise EmClistBlockedError(f"东财 clist 全部节点连接被拒: {last_err}")
     raise RuntimeError(f"东财 clist 全部失败: {last_err}")
 
 
@@ -288,14 +309,21 @@ def fetch_board_spot(board_type: str) -> List[Dict[str, Any]]:
     """拉取板块行情：优先 delay 直连，再降级 AKShare。"""
     fs = EM_TYPE_FS[board_type]
     last_err = None
+    em_blocked = False
     try:
         return _fetch_em_clist(fs)
+    except EmClistBlockedError as ex:
+        last_err = ex
+        em_blocked = True
+        print(f"{board_type} 东财连接被拒，跳过 AKShare 直接降级新浪: {ex}", file=sys.stderr)
     except Exception as ex:
         last_err = ex
         print(f"{board_type} 直连失败，尝试 AKShare: {ex}", file=sys.stderr)
 
-    # 降级 AKShare（其内部仍可能打 push2，成功率较低）
+    # 降级 AKShare（内部同样打 push2，东财连接被拒时跳过）
     try:
+        if em_blocked:
+            raise EmClistBlockedError(str(last_err))
         import akshare as ak
 
         if board_type == "INDUSTRY":

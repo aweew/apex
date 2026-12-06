@@ -87,3 +87,41 @@ class SyncSectorConstituentTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SyncSectorClistBlockedTest(unittest.TestCase):
+
+    def setUp(self):
+        sync_sector._em_clist_blocked = False
+
+    def tearDown(self):
+        sync_sector._em_clist_blocked = False
+
+    def test_connection_refused_tries_each_host_once_then_marks_blocked(self):
+        import requests
+
+        get = unittest.mock.Mock(side_effect=requests.exceptions.ConnectionError("Remote end closed"))
+        with patch("requests.Session.get", get), patch.object(sync_sector.time, "sleep") as sleep:
+            with self.assertRaises(sync_sector.EmClistBlockedError):
+                sync_sector._fetch_em_clist("m:90+t:3")
+        self.assertEqual(get.call_count, len(sync_sector.EM_CLIST_HOSTS))
+        sleep.assert_not_called()
+        self.assertTrue(sync_sector._em_clist_blocked)
+
+        get.reset_mock()
+        with self.assertRaises(sync_sector.EmClistBlockedError):
+            sync_sector._fetch_em_clist("m:90+t:3")
+        get.assert_not_called()
+
+    def test_blocked_skips_akshare_and_uses_sina(self):
+        sina_stub = types.ModuleType("sina_market")
+        sina_stub.SOURCE = "sina"
+        sina_stub.fetch_board_spot = lambda board_type: [{"code": "gn_x", "name": "概念X"}]
+        akshare_stub = types.ModuleType("akshare")
+        akshare_stub.stock_board_concept_name_em = unittest.mock.Mock()
+        blocked = sync_sector.EmClistBlockedError("refused")
+        with patch.object(sync_sector, "_fetch_em_clist", side_effect=blocked), \
+                patch.dict(sys.modules, {"sina_market": sina_stub, "akshare": akshare_stub}):
+            rows = sync_sector.fetch_board_spot("CONCEPT")
+        akshare_stub.stock_board_concept_name_em.assert_not_called()
+        self.assertEqual(rows[0]["source"], "sina")

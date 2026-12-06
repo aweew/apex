@@ -13,7 +13,21 @@ import { isWeekendReportVisible } from '../utils/weekendReportVisibility.js'
 import { isPostMarketReportVisible } from '../utils/postMarketReportVisibility.js'
 import IntradayKlineThumbnail from '../components/IntradayKlineThumbnail.vue'
 const router = useRouter()
-const HOME_CACHE_KEY = 'apex.dashboard.home.v24'
+const HOME_CACHE_KEY = 'apex.dashboard.home.v25'
+const EMOTION_STAGE_TONE = {
+  FREEZE: 'danger',
+  EBB: 'danger',
+  CLIMAX: 'warn',
+  FERMENT: 'good',
+  REPAIR: 'neutral',
+}
+const THEME_STATUS_TONE = {
+  STRENGTHEN: 'good',
+  START: 'accent',
+  DIVERGE: 'warn',
+  RETREAT: 'danger',
+  FLAT: 'neutral',
+}
 const loading = ref(false)
 const refreshing = ref(false)
 const home = ref(null)
@@ -157,7 +171,61 @@ const observeTriggeredCount = computed(() => observeAlerts.value.filter((item) =
 const observeNearCount = computed(() => observeAlerts.value.length - observeTriggeredCount.value)
 const dataHealth = computed(() => home.value?.dataHealth || null)
 const themes = computed(() => normalizeHotThemes(market.value))
-const tips = computed(() => market.value?.tips || [])
+const activeThemeKey = ref('')
+const activeTheme = computed(() => themes.value.find((item) => item.key === activeThemeKey.value) || null)
+const activeThemeFacts = computed(() => {
+  const theme = activeTheme.value
+  if (!theme) return ''
+  const parts = []
+  if (theme.pctChg5d != null) parts.push(`5日 ${fmtIndexPct(theme.pctChg5d)}`)
+  if (theme.pctChg != null) parts.push(`今日 ${fmtIndexPct(theme.pctChg)}`)
+  if (theme.limitUpCount != null) parts.push(`板块内涨停 ${theme.limitUpCount} 家`)
+  return parts.join(' · ')
+})
+const emotion = computed(() => market.value?.emotion || null)
+const emotionStageTone = computed(() => EMOTION_STAGE_TONE[emotion.value?.stage] || 'neutral')
+const emotionDesc = computed(() => {
+  const tradeDate = emotion.value?.tradeDate
+  return tradeDate ? `情绪阶段、主线状态与操作提示 · 涨停池 ${tradeDate}` : '情绪阶段、主线状态与操作提示'
+})
+const emotionStats = computed(() => {
+  const data = emotion.value
+  if (!data) return []
+  const items = [
+    { key: 'limit-up', label: '涨停', value: data.limitUpCount, tone: 'up', title: '涨停家数（实时优先）' },
+    { key: 'limit-down', label: '跌停', value: data.limitDownCount, tone: 'down', title: '跌停家数' },
+    {
+      key: 'broken-rate',
+      label: '炸板率',
+      value: data.brokenRate == null ? null : `${Number(data.brokenRate).toFixed(1)}%`,
+      tone: Number(data.brokenRate) >= 40 ? 'down' : '',
+      title: data.brokenCount == null ? '炸板 /（涨停 + 炸板）' : `炸板 ${data.brokenCount} 家 /（涨停 + 炸板）`,
+    },
+    { key: 'max-board', label: '最高', value: data.maxLianban == null ? null : `${data.maxLianban} 板`, tone: '', title: '最高连板高度' },
+    {
+      key: 'prev-avg',
+      label: '昨涨停今日',
+      value: data.prevLimitUpAvgPct == null ? null : fmtIndexPct(data.prevLimitUpAvgPct),
+      tone: pctDir(data.prevLimitUpAvgPct),
+      title: data.prevLimitUpCount == null ? '昨日涨停股今日平均涨跌幅' : `昨日涨停 ${data.prevLimitUpCount} 只，今日平均涨跌幅`,
+    },
+    {
+      key: 'promote',
+      label: '晋级率',
+      value: data.promoteRate == null ? null : `${Number(data.promoteRate).toFixed(1)}%`,
+      tone: '',
+      title: '昨日涨停今日继续晋级的比例',
+    },
+  ]
+  return items.filter((item) => item.value != null && item.value !== '')
+})
+const mainlineTips = computed(() => {
+  const items = market.value?.tipItems
+  if (Array.isArray(items) && items.length) {
+    return items.filter((item) => item?.text).map((item) => ({ level: item.level || 'info', text: item.text }))
+  }
+  return (market.value?.tips || []).map((text) => ({ level: 'info', text }))
+})
 const effect = computed(() => market.value?.effect || null)
 const effectItems = computed(() => {
   const effectData = effect.value
@@ -225,6 +293,34 @@ function parseIndexLine(line) {
 function openStock(code) {
   const normalizedCode = String(code || '').trim()
   if (normalizedCode) router.push(`/stock/${normalizedCode}`)
+}
+
+/**
+ * 展开或收起题材详情
+ * @param {{ key: string }} theme 题材
+ */
+function toggleTheme(theme) {
+  activeThemeKey.value = activeThemeKey.value === theme.key ? '' : theme.key
+}
+
+/**
+ * 题材状态对应的配色
+ * @param {string} status 状态 code
+ * @returns {string} 配色名
+ */
+function themeStatusTone(status) {
+  return THEME_STATUS_TONE[status] || 'neutral'
+}
+
+/**
+ * 题材内个股标签：涨停显示连板，否则显示涨跌幅
+ * @param {{ lianban?: number|null, pctChg?: number|null }} stock 个股
+ * @returns {string} 标签
+ */
+function themeStockTag(stock) {
+  if (stock?.lianban != null) return stock.lianban > 1 ? `${stock.lianban}板` : '首板'
+  if (stock?.pctChg != null) return fmtIndexPct(stock.pctChg)
+  return ''
 }
 
 function openTheme(theme) {
@@ -903,12 +999,21 @@ onBeforeUnmount(() => {
       <div class="panel-head">
         <div>
           <h3>主线与情绪</h3>
-          <p class="panel-desc">今日关注题材与操作提示</p>
+          <p class="panel-desc">{{ emotionDesc }}</p>
         </div>
         <div class="panel-links">
           <el-button link type="primary" @click="router.push({ path: '/market', query: { tab: 'sector' } })">板块</el-button>
           <el-button link type="primary" @click="router.push('/limit-up')">连板天梯</el-button>
         </div>
+      </div>
+      <div v-if="emotionStats.length" class="emotion-row" aria-label="短线情绪">
+        <span v-if="emotion?.stageLabel" class="emotion-stage" :class="`is-${emotionStageTone}`">
+          情绪{{ emotion.stageLabel }}
+        </span>
+        <span v-for="item in emotionStats" :key="item.key" class="emotion-stat" :title="item.title">
+          <span class="emotion-stat-label">{{ item.label }}</span>
+          <b :class="item.tone">{{ item.value }}</b>
+        </span>
       </div>
       <div v-if="themes.length" class="theme-row">
         <button
@@ -916,11 +1021,14 @@ onBeforeUnmount(() => {
           :key="t.key"
           type="button"
           class="theme-chip"
+          :class="{ 'is-active': activeThemeKey === t.key }"
           :style="{ '--i': i }"
           :aria-label="`查看板块 ${t.name}`"
-          @click="openTheme(t)"
+          :aria-expanded="activeThemeKey === t.key"
+          @click="toggleTheme(t)"
         >
           <span class="theme-name">{{ t.name }}</span>
+          <span v-if="t.statusLabel" class="theme-status" :class="`is-${themeStatusTone(t.status)}`">{{ t.statusLabel }}</span>
           <span v-if="t.pctText" class="theme-pct signed-pct" :class="t.pctDir">
             <span
               v-if="t.sign"
@@ -929,6 +1037,8 @@ onBeforeUnmount(() => {
             >{{ t.sign }}</span>
             <span>{{ t.abs }}%</span>
           </span>
+          <span v-if="t.pctChg5d != null" class="theme-span" :class="pctDir(t.pctChg5d)">5日{{ fmtIndexPct(t.pctChg5d) }}</span>
+          <span v-if="t.myStocks.length" class="theme-mine" :title="`持仓或自选里有 ${t.myStocks.length} 只`">我的 {{ t.myStocks.length }}</span>
         </button>
       </div>
       <div v-else class="empty-guide">
@@ -936,10 +1046,64 @@ onBeforeUnmount(() => {
         <span v-if="!loading && !refreshing">先在同步中心刷新「板块行情」，看板才会显示今日主线芯片与操作提示。</span>
         <el-button v-if="!loading && !refreshing" size="small" round @click="router.push('/sync')">去同步板块</el-button>
       </div>
-      <div v-if="tips.length" class="tip-list">
-        <div v-for="(t, i) in tips" :key="i" class="tip-item">
+      <div v-if="activeTheme" class="theme-detail" :aria-label="`${activeTheme.name} 详情`">
+        <div class="theme-detail-head">
+          <span class="theme-detail-title">
+            {{ activeTheme.name }}
+            <span v-if="activeTheme.statusLabel" class="theme-status" :class="`is-${themeStatusTone(activeTheme.status)}`">{{ activeTheme.statusLabel }}</span>
+          </span>
+          <span class="theme-detail-facts">{{ activeThemeFacts }}</span>
+          <el-button link type="primary" size="small" @click="openTheme(activeTheme)">查看板块成分 →</el-button>
+        </div>
+        <div class="theme-detail-line">
+          <span class="theme-detail-label">龙头</span>
+          <button
+            v-if="activeTheme.leader?.code"
+            type="button"
+            class="theme-stock"
+            @click="openStock(activeTheme.leader.code)"
+          >
+            {{ activeTheme.leader.name }}
+            <em>{{ themeStockTag(activeTheme.leader) }}</em>
+          </button>
+          <span v-else class="theme-detail-empty">板块成分股未同步，进入板块页刷新成分后可见</span>
+        </div>
+        <div v-if="activeTheme.limitUpStocks.length" class="theme-detail-line">
+          <span class="theme-detail-label">涨停</span>
+          <button
+            v-for="stock in activeTheme.limitUpStocks"
+            :key="stock.code"
+            type="button"
+            class="theme-stock"
+            @click="openStock(stock.code)"
+          >
+            {{ stock.name }}
+            <em>{{ themeStockTag(stock) }}</em>
+          </button>
+        </div>
+        <div class="theme-detail-line">
+          <span class="theme-detail-label">我的</span>
+          <template v-if="activeTheme.myStocks.length">
+            <button
+              v-for="stock in activeTheme.myStocks"
+              :key="stock.code"
+              type="button"
+              class="theme-stock"
+              :class="{ 'is-holding': stock.relation === 'HOLDING' }"
+              @click="openStock(stock.code)"
+            >
+              <span class="theme-stock-relation">{{ stock.relation === 'HOLDING' ? '持仓' : '自选' }}</span>
+              {{ stock.name || stock.code }}
+              <em v-if="stock.pctChg != null" :class="pctDir(stock.pctChg)">{{ fmtIndexPct(stock.pctChg) }}</em>
+            </button>
+          </template>
+          <span v-else class="theme-detail-empty">持仓和自选里没有该板块的股票</span>
+        </div>
+      </div>
+      <div v-if="mainlineTips.length" class="tip-list">
+        <div v-for="(t, i) in mainlineTips" :key="i" class="tip-item" :class="`is-${t.level}`">
           <span class="tip-dot" />
-          <span>{{ t }}</span>
+          <span>{{ t.text }}</span>
         </div>
       </div>
     </section>
@@ -5063,6 +5227,209 @@ onBeforeUnmount(() => {
   outline-offset: 2px;
 }
 
+.theme-chip.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.theme-status {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  white-space: nowrap;
+  color: var(--slate);
+  background: rgba(100, 116, 139, 0.12);
+}
+
+.theme-status.is-good {
+  color: var(--up);
+  background: rgba(229, 72, 77, 0.1);
+}
+
+.theme-status.is-accent {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.theme-status.is-warn {
+  color: var(--warn);
+  background: rgba(183, 107, 0, 0.1);
+}
+
+.theme-status.is-danger {
+  color: var(--down);
+  background: rgba(35, 133, 90, 0.1);
+}
+
+.theme-span {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--muted);
+}
+
+.theme-mine {
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-size: 11px;
+  line-height: 16px;
+  white-space: nowrap;
+  color: #fff;
+  background: var(--accent);
+}
+
+.emotion-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 16px;
+  margin-bottom: 12px;
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+
+.emotion-stage {
+  padding: 3px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--slate);
+  background: rgba(100, 116, 139, 0.12);
+}
+
+.emotion-stage.is-good {
+  color: var(--up);
+  background: rgba(229, 72, 77, 0.1);
+}
+
+.emotion-stage.is-warn {
+  color: var(--warn);
+  background: rgba(183, 107, 0, 0.1);
+}
+
+.emotion-stage.is-danger {
+  color: var(--down);
+  background: rgba(35, 133, 90, 0.12);
+}
+
+.emotion-stat {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.emotion-stat-label {
+  color: var(--muted);
+}
+
+.emotion-stat b {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.emotion-stat b.up,
+.theme-span.up,
+.theme-stock em.up {
+  color: var(--up);
+}
+
+.emotion-stat b.down,
+.theme-span.down,
+.theme-stock em.down {
+  color: var(--down);
+}
+
+.theme-detail {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--glass-tint);
+  font-size: 12px;
+}
+
+.theme-detail-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+
+.theme-detail-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.theme-detail-facts {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+  color: var(--slate);
+}
+
+.theme-detail-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.theme-detail-label {
+  flex: 0 0 32px;
+  color: var(--muted);
+}
+
+.theme-detail-empty {
+  color: var(--muted);
+}
+
+.theme-stock {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  appearance: none;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--glass);
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--ink-soft);
+  cursor: pointer;
+}
+
+.theme-stock:hover,
+.theme-stock:focus-visible {
+  border-color: var(--accent);
+}
+
+.theme-stock em {
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+  color: var(--up);
+}
+
+.theme-stock.is-holding {
+  border-color: rgba(22, 105, 201, 0.4);
+}
+
+.theme-stock-relation {
+  font-size: 11px;
+  color: var(--accent);
+}
+
 .theme-name {
   color: var(--ink-soft);
 }
@@ -5136,6 +5503,16 @@ onBeforeUnmount(() => {
   border-radius: 50%;
   background: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.tip-item.is-warn .tip-dot {
+  background: var(--warn);
+  box-shadow: 0 0 0 3px rgba(183, 107, 0, 0.14);
+}
+
+.tip-item.is-danger .tip-dot {
+  background: var(--up);
+  box-shadow: 0 0 0 3px rgba(229, 72, 77, 0.14);
 }
 
 .soft-msg {

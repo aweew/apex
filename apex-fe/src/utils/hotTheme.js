@@ -71,7 +71,7 @@ export function formatHotThemeLabel(item) {
 
 /**
  * @param {{ hotThemeItems?: Array, hotThemes?: string[] }|null|undefined} source
- * @returns {{ code: string, name: string, boardType: string, pctChg: number|null, sign: string, abs: string, pctText: string, pctDir: string, label: string, key: string }[]}
+ * @returns {{ code: string, name: string, boardType: string, pctChg: number|null, sign: string, abs: string, pctText: string, pctDir: string, label: string, key: string, pctChg5d: number|null, status: string, statusLabel: string, limitUpCount: number|null, leader: object|null, limitUpStocks: object[], myStocks: object[] }[]}
  */
 export function normalizeHotThemes(source) {
   const items = source?.hotThemeItems
@@ -91,6 +91,13 @@ export function normalizeHotThemes(source) {
           pctDir: pct?.dir || '',
           label: formatHotThemeLabel(it),
           key: it.name,
+          pctChg5d: it.pctChg5d == null || it.pctChg5d === '' ? null : Number(it.pctChg5d),
+          status: it.status || '',
+          statusLabel: it.statusLabel || '',
+          limitUpCount: it.limitUpCount == null ? null : Number(it.limitUpCount),
+          leader: it.leader || null,
+          limitUpStocks: Array.isArray(it.limitUpStocks) ? it.limitUpStocks : [],
+          myStocks: Array.isArray(it.myStocks) ? it.myStocks : [],
         }
       })
   }
@@ -108,5 +115,12 @@ export function normalizeHotThemes(source) {
       pctDir: '',
       label: String(name),
       key: String(name),
+      pctChg5d: null,
+      status: '',
+      statusLabel: '',
+      limitUpCount: null,
+      leader: null,
+      limitUpStocks: [],
+      myStocks: [],
     }))
 }

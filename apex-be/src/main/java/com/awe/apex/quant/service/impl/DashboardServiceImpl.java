@@ -16,6 +16,8 @@ import com.awe.apex.quant.domain.dto.EquityPointResp;
 import com.awe.apex.quant.domain.dto.IndustryPnlResp;
 import com.awe.apex.quant.domain.dto.MarketBriefingResp;
 import com.awe.apex.quant.domain.dto.MarketBreadthForecastResp;
+import com.awe.apex.quant.domain.dto.MarketHotThemeItem;
+import com.awe.apex.quant.domain.dto.MarketThemeStockItem;
 import com.awe.apex.quant.domain.dto.MarketTipItem;
 import com.awe.apex.quant.domain.dto.MorningBriefingResp;
 import com.awe.apex.quant.domain.dto.OpeningAuctionResp;
@@ -24,14 +26,18 @@ import com.awe.apex.quant.domain.dto.PaperMetricsResp;
 import com.awe.apex.quant.domain.dto.RiskOverviewResp;
 import com.awe.apex.quant.domain.entity.BarDaily;
 import com.awe.apex.quant.domain.entity.LimitUpPool;
+import com.awe.apex.quant.domain.entity.MyHolding;
 import com.awe.apex.quant.domain.entity.PaperAccount;
 import com.awe.apex.quant.domain.entity.PaperOrder;
 import com.awe.apex.quant.domain.entity.PaperPosition;
+import com.awe.apex.quant.domain.entity.SectorConstituent;
 import com.awe.apex.quant.domain.entity.StockBasic;
 import com.awe.apex.quant.domain.entity.StrategySignalEntity;
 import com.awe.apex.quant.domain.entity.Watchlist;
 import com.awe.apex.quant.mapper.BarDailyMapper;
 import com.awe.apex.quant.mapper.LimitUpPoolMapper;
+import com.awe.apex.quant.mapper.MyHoldingMapper;
+import com.awe.apex.quant.mapper.SectorConstituentMapper;
 import com.awe.apex.quant.mapper.StockBasicMapper;
 import com.awe.apex.quant.mapper.StrategySignalMapper;
 import com.awe.apex.quant.mapper.WatchlistMapper;
@@ -47,6 +53,7 @@ import com.awe.apex.quant.service.IMorningBriefingService;
 import com.awe.apex.quant.service.IObservePoolService;
 import com.awe.apex.quant.service.IPaperService;
 import com.awe.apex.quant.service.IRiskService;
+import com.awe.apex.quant.market.MarketCodeUtils;
 import com.awe.apex.quant.market.OpeningAuctionQuoteClient;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import jakarta.annotation.Resource;
@@ -62,6 +69,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -127,6 +135,12 @@ public class DashboardServiceImpl implements IDashboardService {
 
     @Resource
     private WatchlistMapper watchlistMapper;
+
+    @Resource
+    private MyHoldingMapper myHoldingMapper;
+
+    @Resource
+    private SectorConstituentMapper sectorConstituentMapper;
 
     @Resource
     private RedisCacheService redisCacheService;
@@ -234,10 +248,20 @@ public class DashboardServiceImpl implements IDashboardService {
 
         Integer limitUpCount = resolveLimitUpCount(briefing);
         List<String> tips = new ArrayList<>();
-        if (Objects.nonNull(briefing) && CollUtil.isNotEmpty(briefing.getTips())) {
+        List<MarketTipItem> tipItems = new ArrayList<>();
+        if (Objects.nonNull(briefing) && CollUtil.isNotEmpty(briefing.getMainlineTips())) {
+            // 主线卡片提示：指数一条、情绪一条、题材若干，已按卡片需要组装
+            for (MarketTipItem tip : briefing.getMainlineTips()) {
+                if (Objects.nonNull(tip) && StringUtils.isNotBlank(tip.getText())) {
+                    tips.add(tip.getText());
+                    tipItems.add(tip);
+                }
+            }
+        } else if (Objects.nonNull(briefing) && CollUtil.isNotEmpty(briefing.getTips())) {
             for (MarketTipItem tip : briefing.getTips()) {
                 if (Objects.nonNull(tip) && StringUtils.isNotBlank(tip.getText())) {
                     tips.add(tip.getText());
+                    tipItems.add(tip);
                     if (tips.size() >= 3) {
                         break;
                     }
@@ -257,7 +281,8 @@ public class DashboardServiceImpl implements IDashboardService {
                         ? briefing.getHotThemes().subList(0, Math.min(6, briefing.getHotThemes().size()))
                         : List.of())
                 .hotThemeItems(Objects.nonNull(briefing) && CollUtil.isNotEmpty(briefing.getHotThemeItems())
-                        ? briefing.getHotThemeItems().subList(0, Math.min(6, briefing.getHotThemeItems().size()))
+                        ? attachMyThemeStocks(currentUserId, briefing.getHotThemeItems()
+                        .subList(0, Math.min(6, briefing.getHotThemeItems().size())))
                         : List.of())
                 .limitUpCount(limitUpCount)
                 .limitDownCount(Objects.nonNull(briefing) ? briefing.getLimitDownCount() : null)
@@ -276,6 +301,8 @@ public class DashboardServiceImpl implements IDashboardService {
                 .indexVolumeChange(Objects.nonNull(briefing) ? briefing.getIndexVolumeChange() : null)
                 .indexVolumeText(Objects.nonNull(briefing) ? briefing.getIndexVolumeText() : null)
                 .tips(tips)
+                .tipItems(tipItems)
+                .emotion(Objects.nonNull(briefing) ? briefing.getEmotion() : null)
                 .effect(Objects.nonNull(briefing) ? briefing.getEffect() : null)
                 .build();
 
@@ -460,6 +487,113 @@ public class DashboardServiceImpl implements IDashboardService {
                     .positionCount(0)
                     .build();
         }
+    }
+
+    /**
+     * 复制主线题材并标出当前用户在板块内的持仓和自选，不修改共享的简报缓存对象
+     *
+     * @param userId 当前用户
+     * @param themes 简报主线题材
+     * @return 带用户个股的题材副本
+     */
+    private List<MarketHotThemeItem> attachMyThemeStocks(Long userId, List<MarketHotThemeItem> themes) {
+        List<MarketHotThemeItem> copies = new ArrayList<>();
+        for (MarketHotThemeItem theme : themes) {
+            if (Objects.isNull(theme)) {
+                continue;
+            }
+            copies.add(MarketHotThemeItem.builder()
+                    .code(theme.getCode())
+                    .name(theme.getName())
+                    .pctChg(theme.getPctChg())
+                    .pctChg3d(theme.getPctChg3d())
+                    .pctChg5d(theme.getPctChg5d())
+                    .boardType(theme.getBoardType())
+                    .tradeDate(theme.getTradeDate())
+                    .syncedAt(theme.getSyncedAt())
+                    .status(theme.getStatus())
+                    .statusLabel(theme.getStatusLabel())
+                    .limitUpCount(theme.getLimitUpCount())
+                    .leader(theme.getLeader())
+                    .limitUpStocks(theme.getLimitUpStocks())
+                    .myStocks(List.of())
+                    .build());
+        }
+        if (Objects.isNull(userId) || copies.isEmpty()) {
+            return copies;
+        }
+        try {
+            // 1. 当前用户的持仓和自选（持仓优先，同一只股票只标一次）
+            Map<String, MarketThemeStockItem> myStockByCode = new LinkedHashMap<>();
+            List<MyHolding> holdings = myHoldingMapper.selectList(Wrappers.<MyHolding>lambdaQuery()
+                    .eq(MyHolding::getUserId, userId));
+            for (MyHolding holding : holdings) {
+                String code = MarketCodeUtils.normalizeHoldingCode(holding.getCode());
+                if (StringUtils.isNotBlank(code)) {
+                    myStockByCode.putIfAbsent(code, MarketThemeStockItem.builder()
+                            .code(code)
+                            .name(holding.getName())
+                            .relation("HOLDING")
+                            .build());
+                }
+            }
+            List<Watchlist> watchlist = watchlistMapper.selectList(Wrappers.<Watchlist>lambdaQuery()
+                    .eq(Watchlist::getUserId, userId));
+            for (Watchlist item : watchlist) {
+                String code = MarketCodeUtils.normalizeHoldingCode(item.getCode());
+                if (StringUtils.isNotBlank(code)) {
+                    myStockByCode.putIfAbsent(code, MarketThemeStockItem.builder()
+                            .code(code)
+                            .name(item.getName())
+                            .relation("WATCHLIST")
+                            .build());
+                }
+            }
+            if (myStockByCode.isEmpty()) {
+                return copies;
+            }
+
+            // 2. 一次查出这些股票在主线板块中的成分关系
+            Set<String> sectorCodes = new HashSet<>();
+            for (MarketHotThemeItem theme : copies) {
+                if (StringUtils.isNotBlank(theme.getCode())) {
+                    sectorCodes.add(theme.getCode());
+                }
+            }
+            if (sectorCodes.isEmpty()) {
+                return copies;
+            }
+            List<SectorConstituent> members = sectorConstituentMapper.selectList(
+                    Wrappers.<SectorConstituent>lambdaQuery()
+                            .in(SectorConstituent::getSectorCode, sectorCodes)
+                            .in(SectorConstituent::getStockCode, myStockByCode.keySet()));
+            Map<String, Map<String, MarketThemeStockItem>> stocksBySector = new HashMap<>();
+            for (SectorConstituent member : members) {
+                String code = MarketCodeUtils.normalizeHoldingCode(member.getStockCode());
+                MarketThemeStockItem mine = myStockByCode.get(code);
+                if (Objects.isNull(mine)) {
+                    continue;
+                }
+                stocksBySector.computeIfAbsent(member.getSectorCode(), key -> new LinkedHashMap<>())
+                        .putIfAbsent(code, MarketThemeStockItem.builder()
+                                .code(code)
+                                .name(StringUtils.isNotBlank(mine.getName()) ? mine.getName() : member.getStockName())
+                                .pctChg(member.getPctChg())
+                                .relation(mine.getRelation())
+                                .build());
+            }
+            for (MarketHotThemeItem theme : copies) {
+                Map<String, MarketThemeStockItem> mine = stocksBySector.get(theme.getCode());
+                if (Objects.nonNull(mine)) {
+                    List<MarketThemeStockItem> sorted = new ArrayList<>(mine.values());
+                    sorted.sort(Comparator.comparing(item -> "HOLDING".equals(item.getRelation()) ? 0 : 1));
+                    theme.setMyStocks(sorted);
+                }
+            }
+        } catch (Exception ex) {
+            log.warn("看板主线题材匹配持仓自选失败，用户编号={}，原因={}", userId, ex.getMessage());
+        }
+        return copies;
     }
 
     /**

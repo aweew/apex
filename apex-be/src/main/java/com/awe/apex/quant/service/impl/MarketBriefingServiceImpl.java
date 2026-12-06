@@ -27,6 +27,7 @@ import com.awe.apex.quant.mapper.LimitUpPoolMapper;
 import com.awe.apex.quant.mapper.MarketBriefingSnapshotMapper;
 import com.awe.apex.quant.mapper.SectorQuoteMapper;
 import com.awe.apex.quant.mapper.StockBasicMapper;
+import com.awe.apex.quant.market.MainlineInsightAssembler;
 import com.awe.apex.quant.market.MarketBriefingMath;
 import com.awe.apex.quant.market.MarketCrossSectionClient;
 import com.awe.apex.quant.market.TradingCalendar;
@@ -105,6 +106,8 @@ public class MarketBriefingServiceImpl implements IMarketBriefingService {
     private Integer cachedLiveLimitUp;
     private Integer cachedLiveLimitDown;
     private long cachedLiveLimitsAtMs;
+    private Integer cachedLiveBrokenCount;
+    private long cachedLiveBrokenAtMs;
     /** 腾讯自选股市场总览（涨跌停与较上日额变动） */
     private QqMarketOverview cachedQqMarket;
     private long cachedQqMarketAtMs;
@@ -118,6 +121,9 @@ public class MarketBriefingServiceImpl implements IMarketBriefingService {
 
     @Resource
     private LimitUpPoolMapper limitUpPoolMapper;
+
+    @Resource
+    private MainlineInsightAssembler mainlineInsightAssembler;
 
     @Resource
     private SectorQuoteMapper sectorQuoteMapper;
@@ -276,6 +282,8 @@ public class MarketBriefingServiceImpl implements IMarketBriefingService {
             cachedLiveLimitUp = null;
             cachedLiveLimitDown = null;
             cachedLiveLimitsAtMs = 0L;
+            cachedLiveBrokenCount = null;
+            cachedLiveBrokenAtMs = 0L;
             cachedQqMarket = null;
             cachedQqMarketAtMs = 0L;
             cachedMarketEffect = null;
@@ -337,6 +345,14 @@ public class MarketBriefingServiceImpl implements IMarketBriefingService {
         resp.setHotThemeItems(items);
         resp.setHotThemes(names);
         resp.setDirectionThemeItems(directionThemeItems);
+        // 主线卡片：情绪阶段、题材状态与龙头、卡片提示，依赖上一步已覆盖的实时涨跌停
+        if (Objects.nonNull(mainlineInsightAssembler)) {
+            try {
+                mainlineInsightAssembler.apply(resp, fetchLiveBrokenCount());
+            } catch (Exception ex) {
+                log.warn("主线卡片情绪与题材分析失败，交易日={}，原因={}", resp.getAsOf(), ex.getMessage());
+            }
+        }
         return resp;
     }
 
@@ -1222,6 +1238,62 @@ public class MarketBriefingServiceImpl implements IMarketBriefingService {
                 cachedLiveLimitDown = count;
             }
             cachedLiveLimitsAtMs = System.currentTimeMillis();
+        }
+        return count;
+    }
+
+    /**
+     * 东财炸板池实时家数（盘中曾涨停、当前未封住），仅当前交易日可得
+     *
+     * @return 炸板家数，接口不可用时为空
+     */
+    private Integer fetchLiveBrokenCount() {
+        long now = System.currentTimeMillis();
+        synchronized (cacheLock) {
+            if (now - cachedLiveBrokenAtMs < LIVE_QUOTE_TTL_MS) {
+                return cachedLiveBrokenCount;
+            }
+        }
+        String day = resolveSessionDay().format(DAY_FMT);
+        String[] hosts = {
+                "https://push2ex.eastmoney.com",
+                "https://push2delay.eastmoney.com"
+        };
+        Integer count = null;
+        for (String host : hosts) {
+            String url = host + "/getTopicZBPool"
+                    + "?ut=7eea3edcaed734bea9cbfc24409ed989&dpt=wz.ztzt"
+                    + "&Pageindex=0&pagesize=1&sort=fbt:asc"
+                    + "&date=" + day;
+            try (HttpResponse response = HttpRequest.get(url)
+                    .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+                    .header("Referer", "https://quote.eastmoney.com/ztb/detail")
+                    .header("Accept", "application/json,text/plain,*/*")
+                    .timeout(4000)
+                    .execute()) {
+                if (!response.isOk()) {
+                    continue;
+                }
+                JSONObject data = JSONUtil.parseObj(response.body()).getJSONObject("data");
+                if (Objects.isNull(data)) {
+                    // 无炸板时东财返回 data=null 且 rc=0，按 0 家处理
+                    if (Objects.equals(JSONUtil.parseObj(response.body()).getInt("rc"), 0)) {
+                        count = 0;
+                        break;
+                    }
+                    continue;
+                }
+                count = data.getInt("tc");
+                if (Objects.nonNull(count)) {
+                    break;
+                }
+            } catch (Exception ex) {
+                log.debug("东财炸板池读取失败，服务地址={}，原因={}", host, ex.getMessage());
+            }
+        }
+        synchronized (cacheLock) {
+            cachedLiveBrokenCount = count;
+            cachedLiveBrokenAtMs = System.currentTimeMillis();
         }
         return count;
     }

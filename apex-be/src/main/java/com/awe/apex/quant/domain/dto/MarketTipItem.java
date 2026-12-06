@@ -23,4 +23,14 @@ public class MarketTipItem {
      * 提示正文
      */
     private String text;
+
+    /**
+     * 提示类别 INDEX指数 / EMOTION情绪 / THEME题材，旧数据为空
+     */
+    private String category;
+
+    /**
+     * 关联题材名称，仅题材提示有值
+     */
+    private String themeName;
 }

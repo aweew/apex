@@ -168,4 +168,14 @@ public class MarketBriefingResp {
      * 赚钱效应观测（平均股价/中位数/微盘等）
      */
     private MarketEffectResp effect;
+
+    /**
+     * 短线情绪快照
+     */
+    private MarketEmotionResp emotion;
+
+    /**
+     * 主线与情绪卡片提示：指数一条、情绪一条、题材若干
+     */
+    private List<MarketTipItem> mainlineTips;
 }

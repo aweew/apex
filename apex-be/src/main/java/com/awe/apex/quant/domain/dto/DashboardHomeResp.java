@@ -101,6 +101,8 @@ public class DashboardHomeResp {
         /** 较上一交易日三市成交额增减值（元） */ private BigDecimal indexVolumeChange;
         /** 三市成交总额文案 */ private String indexVolumeText;
         /** 提示 Top */ private List<String> tips;
+        /** 主线与情绪卡片提示（含级别、类别、关联题材） */ private List<MarketTipItem> tipItems;
+        /** 短线情绪快照 */ private MarketEmotionResp emotion;
         /** 赚钱效应观测 */ private MarketEffectResp effect;
     }
 

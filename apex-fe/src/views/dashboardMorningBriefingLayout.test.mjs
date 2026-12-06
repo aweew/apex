@@ -15,7 +15,7 @@ test('dashboard places overnight market and news before action panels', () => {
 })
 
 test('dashboard uses market resistance advice in the stance panel and a new cache version', () => {
-  assert.match(dashboardSource, /HOME_CACHE_KEY\s*=\s*'apex\.dashboard\.home\.v24'/)
+  assert.match(dashboardSource, /HOME_CACHE_KEY\s*=\s*'apex\.dashboard\.home\.v25'/)
   assert.match(dashboardSource, /const command\s*=\s*computed\(\(\)\s*=>\s*home\.value\?\.command\s*\|\|\s*null\)/)
   assert.match(dashboardSource, /const marketResistanceAdvice\s*=\s*computed\(/)
   assert.match(dashboardSource, /market\.value\?\.shanghaiKeyResistance/)
@@ -137,15 +137,25 @@ test('dashboard links to the full pre-market report without requiring a standalo
   assert.match(dashboardSource, /完整研报/)
 })
 
-test('dashboard theme chips open the matching sector board', () => {
+test('dashboard theme chips expand details that link to the matching sector board', () => {
   assert.match(
     dashboardSource,
     /function openTheme\(theme\)[\s\S]*?query[\s\S]*?tab:\s*'sector'[\s\S]*?type:\s*theme\.boardType \|\| 'CONCEPT'[\s\S]*?if \(theme\.code\) query\.code = theme\.code[\s\S]*?else query\.q = theme\.name[\s\S]*?router\.push\(\{ path: '\/market', query \}\)/,
   )
   assert.match(
     dashboardSource,
-    /<button[\s\S]*?class="theme-chip"[\s\S]*?:aria-label="`查看板块 \$\{t\.name\}`"[\s\S]*?@click="openTheme\(t\)"/,
+    /<button[\s\S]*?class="theme-chip"[\s\S]*?:aria-label="`查看板块 \$\{t\.name\}`"[\s\S]*?:aria-expanded="activeThemeKey === t\.key"[\s\S]*?@click="toggleTheme\(t\)"/,
   )
+  assert.match(dashboardSource, /class="theme-detail"[\s\S]*?@click="openTheme\(activeTheme\)"/)
+  assert.match(dashboardSource, /activeTheme\.myStocks/)
+})
+
+test('dashboard mainline card shows emotion stage, theme status and leveled tips', () => {
+  assert.match(dashboardSource, /class="emotion-row" aria-label="短线情绪"/)
+  assert.match(dashboardSource, /market\.value\?\.emotion/)
+  assert.match(dashboardSource, /class="theme-status"/)
+  assert.match(dashboardSource, /market\.value\?\.tipItems/)
+  assert.match(dashboardSource, /class="tip-item" :class="`is-\$\{t\.level\}`"/)
 })
 
 test('dashboard renders position controls and at most three command actions in backend order', () => {

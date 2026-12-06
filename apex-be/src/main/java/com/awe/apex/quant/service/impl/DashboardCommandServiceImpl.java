@@ -12,6 +12,7 @@ import com.awe.apex.quant.domain.dto.MarketBriefingResp;
 import com.awe.apex.quant.domain.dto.MarketForecastDirectionResp;
 import com.awe.apex.quant.domain.dto.MarketForecastResp;
 import com.awe.apex.quant.domain.dto.MarketHotThemeItem;
+import com.awe.apex.quant.domain.dto.MarketIndexItem;
 import com.awe.apex.quant.domain.dto.MorningBriefingResp;
 import com.awe.apex.quant.domain.dto.ObservePoolResp;
 import com.awe.apex.quant.domain.dto.OvernightMarketQuote;
@@ -345,9 +346,17 @@ public class DashboardCommandServiceImpl implements IDashboardCommandService {
         }
         MorningBriefingResp morningBriefing = context.getMorningBriefing();
         List<OvernightMarketQuote> overnightIndexes = Objects.nonNull(morningBriefing)
+                && CollUtil.isNotEmpty(morningBriefing.getIndexQuotes())
                 ? morningBriefing.getIndexQuotes() : List.of();
-        List<OvernightMarketQuote> asiaIndexes = Objects.nonNull(morningBriefing)
+        List<OvernightMarketQuote> rawAsiaIndexes = Objects.nonNull(morningBriefing)
+                && CollUtil.isNotEmpty(morningBriefing.getAsiaQuotes())
                 ? morningBriefing.getAsiaQuotes() : List.of();
+        List<OvernightMarketQuote> asiaIndexes = useFreshIntradayMarketData
+                ? rawAsiaIndexes : filterQuotesAfterAshareClose(rawAsiaIndexes, marketBriefing.getAsOf());
+        OvernightMarketQuote ftseA50Future = Objects.nonNull(morningBriefing)
+                && Objects.nonNull(morningBriefing.getFtseA50Future())
+                && Objects.nonNull(morningBriefing.getFtseA50Future().getPctChg())
+                ? morningBriefing.getFtseA50Future() : null;
         BigDecimal overnightAverage = averageQuotePctChg(overnightIndexes);
         BigDecimal asiaAverage = averageQuotePctChg(asiaIndexes);
         boolean asiaWeak = Objects.nonNull(asiaAverage) && asiaAverage.compareTo(ASIA_WEAK_THRESHOLD) <= 0;
@@ -361,88 +370,216 @@ public class DashboardCommandServiceImpl implements IDashboardCommandService {
                 useFreshIntradayMarketData, generatedAt);
         List<MarketForecastDirectionResp> focusItems = buildForecastFocusItems(marketBriefing,
                 context.getDecision(), decisionFresh, technologyPressure, useFreshIntradayMarketData, generatedAt);
-        List<MarketForecastDirectionResp> riskItems = buildForecastRiskItems(marketBriefing,
-                morningBriefing, asiaWeak, technologyPressure, useFreshIntradayMarketData);
+        List<MarketForecastDirectionResp> riskItems = buildForecastRiskItems(asiaWeak, asiaAverage,
+                technologyPressure);
         List<CommandWatchConditionResp> watchConditions = buildForecastWatchConditions(marketBriefing,
-                asiaWeak, overnightWeak, technologyPressure, useFreshIntradayMarketData, themeDataReady);
-        if (focusItems.isEmpty() && watchConditions.size() < 2) {
-            watchConditions.add(CommandWatchConditionResp.builder()
-                    .title("板块表现")
-                    .condition("板块最近3个交易日开始上涨，或最近3个和5个交易日都上涨，才值得关注")
-                    .build());
-        }
+                useFreshIntradayMarketData);
 
-        String marketOutlook;
+        StringBuilder marketOutlook = new StringBuilder();
         if (useFreshIntradayMarketData) {
-            marketOutlook = "盘中截至 " + formatMarketDataTime(marketBriefing.getMarketDataUpdatedAt())
-                    + "，当前市场" + plainMarketState(marketBriefing.getStance());
+            marketOutlook.append("盘中截至 ").append(formatMarketDataTime(marketBriefing.getMarketDataUpdatedAt()))
+                    .append("，当前市场").append(plainMarketState(marketBriefing.getStance()));
             if (Objects.nonNull(marketBriefing.getBreadthUp()) && Objects.nonNull(marketBriefing.getBreadthDown())) {
-                marketOutlook += "；上涨 " + marketBriefing.getBreadthUp() + " 家、下跌 "
-                        + marketBriefing.getBreadthDown() + " 家。";
+                marketOutlook.append("；上涨 ").append(marketBriefing.getBreadthUp()).append(" 家、下跌 ")
+                        .append(marketBriefing.getBreadthDown()).append(" 家。");
             } else {
-                marketOutlook += "，还要看上涨股票能否多于下跌股票。";
+                marketOutlook.append("，涨跌家数暂无数据。");
             }
-        } else if (asiaWeak) {
-            marketOutlook = "预计开盘偏弱。亚太市场平均"
-                    + formatPlainChange(asiaAverage) + "。";
-        } else if (overnightWeak) {
-            marketOutlook = "预计低开。海外主要指数平均"
-                    + formatPlainChange(overnightAverage) + "。";
-        } else if (overnightStrong) {
-            marketOutlook = "预计开盘偏强。海外主要指数平均"
-                    + formatPlainChange(overnightAverage) + "。";
+            if (!themeDataReady) {
+                marketOutlook.append(" 板块行情不是最近 ")
+                        .append(INTRADAY_THEME_DATA_MAX_AGE_MINUTES).append(" 分钟内的，暂不判断板块方向。");
+            }
+            if (CollUtil.isEmpty(asiaIndexes)) {
+                marketOutlook.append(" 亚太行情还没更新，当前判断只参考 A 股盘中行情。");
+            }
         } else {
-            marketOutlook = "预计开盘变化不大。";
-        }
-        if (!useFreshIntradayMarketData) {
-            List<String> focusDirectionNames = new ArrayList<>();
-            for (MarketForecastDirectionResp focusItem : focusItems) {
-                if (Objects.isNull(focusItem) || StringUtils.isBlank(focusItem.getName())) {
-                    continue;
-                }
-                focusDirectionNames.add(focusItem.getName());
-                if (focusDirectionNames.size() >= 2) {
-                    break;
-                }
+            marketOutlook.append(resolveOpeningJudgement(ftseA50Future, asiaWeak, overnightWeak, overnightStrong));
+            String externalChanges = joinExternalChanges(ftseA50Future, overnightIndexes, asiaIndexes);
+            marketOutlook.append(StringUtils.isNotBlank(externalChanges) ? "：" + externalChanges + "。" : "。");
+            String previousSession = buildPreviousSessionFacts(marketBriefing);
+            if (StringUtils.isNotBlank(previousSession)) {
+                marketOutlook.append(previousSession);
             }
-
-            String directionAdvice;
-            if (focusDirectionNames.size() >= 2) {
-                directionAdvice = "开盘后先看" + focusDirectionNames.get(0) + "和"
-                        + focusDirectionNames.get(1) + "，不明显回落再关注";
-            } else if (focusDirectionNames.size() == 1) {
-                directionAdvice = "开盘后先看" + focusDirectionNames.get(0)
-                        + "，不明显回落再关注";
-            } else {
-                directionAdvice = "暂时没有明显走强的板块，先看上涨股票能否多于下跌股票";
+            marketOutlook.append(buildDirectionAdvice(focusItems, riskItems, marketBriefing, themeDataReady));
+            if (CollUtil.isEmpty(rawAsiaIndexes)) {
+                marketOutlook.append("亚太行情未更新。");
+            } else if (CollUtil.isEmpty(asiaIndexes)) {
+                marketOutlook.append("亚太还没开盘，未计入。");
             }
-
-            String riskDirection = null;
-            for (MarketForecastDirectionResp riskItem : riskItems) {
-                if (Objects.nonNull(riskItem) && StringUtils.isNotBlank(riskItem.getName())) {
-                    riskDirection = riskItem.getName();
-                    break;
-                }
-            }
-            marketOutlook += directionAdvice;
-            if (StringUtils.isNotBlank(riskDirection)) {
-                marketOutlook += "；暂时回避" + riskDirection + "。";
-            } else {
-                marketOutlook += "。";
-            }
-        }
-        if (Objects.isNull(morningBriefing) || CollUtil.isEmpty(asiaIndexes)) {
-            marketOutlook += useFreshIntradayMarketData
-                    ? " 亚太行情还没更新，当前判断只参考 A 股盘中行情。"
-                    : " 亚太行情还没更新，目前只参考海外市场和 A 股上一个交易日的数据。";
         }
 
         return MarketForecastResp.builder()
-                .marketOutlook(marketOutlook)
+                .marketOutlook(marketOutlook.toString())
                 .focusItems(focusItems)
                 .riskItems(riskItems)
                 .watchConditions(watchConditions)
                 .build();
+    }
+
+    /**
+     * 富时 A50 期货最直接反映 A 股开盘方向，优先使用；缺失时再看亚太和隔夜美股。
+     */
+    private String resolveOpeningJudgement(OvernightMarketQuote ftseA50Future,
+                                           boolean asiaWeak,
+                                           boolean overnightWeak,
+                                           boolean overnightStrong) {
+        if (Objects.nonNull(ftseA50Future)) {
+            BigDecimal a50PctChg = ftseA50Future.getPctChg();
+            if (a50PctChg.compareTo(OVERNIGHT_WEAK_THRESHOLD) <= 0) {
+                return "预计低开";
+            }
+            if (a50PctChg.compareTo(OVERNIGHT_STRONG_THRESHOLD) >= 0) {
+                return "预计高开";
+            }
+        }
+        if (asiaWeak) {
+            return "预计开盘偏弱";
+        }
+        if (overnightWeak) {
+            return "预计低开";
+        }
+        if (overnightStrong) {
+            return "预计开盘偏强";
+        }
+        return "预计开盘变化不大";
+    }
+
+    /**
+     * 早于 A 股上一交易日收盘日期的亚太报价已反映在 A 股收盘里，不再作为盘前新信息。
+     */
+    private List<OvernightMarketQuote> filterQuotesAfterAshareClose(List<OvernightMarketQuote> quotes,
+                                                                    LocalDate ashareAsOf) {
+        if (CollUtil.isEmpty(quotes) || Objects.isNull(ashareAsOf)) {
+            return quotes;
+        }
+        List<OvernightMarketQuote> freshQuotes = new ArrayList<>();
+        for (OvernightMarketQuote quote : quotes) {
+            if (Objects.isNull(quote)) {
+                continue;
+            }
+            if (Objects.nonNull(quote.getQuoteTime()) && !quote.getQuoteTime().toLocalDate().isAfter(ashareAsOf)) {
+                continue;
+            }
+            freshQuotes.add(quote);
+        }
+        return freshQuotes;
+    }
+
+    private String joinExternalChanges(OvernightMarketQuote ftseA50Future,
+                                       List<OvernightMarketQuote> overnightIndexes,
+                                       List<OvernightMarketQuote> asiaIndexes) {
+        List<String> changes = new ArrayList<>();
+        if (Objects.nonNull(ftseA50Future)) {
+            changes.add("A50期货" + formatSignedPct(ftseA50Future.getPctChg()));
+        }
+        appendQuoteChanges(changes, overnightIndexes, 3);
+        appendQuoteChanges(changes, asiaIndexes, 3);
+        return String.join("，", changes);
+    }
+
+    private void appendQuoteChanges(List<String> changes, List<OvernightMarketQuote> quotes, int limit) {
+        if (CollUtil.isEmpty(quotes)) {
+            return;
+        }
+        int appended = 0;
+        for (OvernightMarketQuote quote : quotes) {
+            if (Objects.isNull(quote) || Objects.isNull(quote.getPctChg())) {
+                continue;
+            }
+            String name = StringUtils.isNotBlank(quote.getName()) ? quote.getName().trim() : quote.getSymbol();
+            if (StringUtils.isBlank(name)) {
+                continue;
+            }
+            changes.add(name + formatSignedPct(quote.getPctChg()));
+            appended++;
+            if (appended >= limit) {
+                return;
+            }
+        }
+    }
+
+    /**
+     * 上一交易日 A 股的指数、涨跌家数、涨跌停和量能，缺哪项就不写哪项。
+     */
+    private String buildPreviousSessionFacts(MarketBriefingResp marketBriefing) {
+        List<String> facts = new ArrayList<>();
+        if (CollUtil.isNotEmpty(marketBriefing.getIndexes())) {
+            for (MarketIndexItem indexItem : marketBriefing.getIndexes()) {
+                if (Objects.nonNull(indexItem) && "上证指数".equals(indexItem.getName())
+                        && Objects.nonNull(indexItem.getClose()) && Objects.nonNull(indexItem.getPctChg())) {
+                    facts.add("上证收" + formatNumber(indexItem.getClose())
+                            + "（" + formatSignedPct(indexItem.getPctChg()) + "）");
+                    break;
+                }
+            }
+        }
+        if (Objects.nonNull(marketBriefing.getBreadthUp()) && Objects.nonNull(marketBriefing.getBreadthDown())) {
+            facts.add("涨" + marketBriefing.getBreadthUp() + "家、跌" + marketBriefing.getBreadthDown() + "家");
+        }
+        if (Objects.nonNull(marketBriefing.getLimitUpCount()) && Objects.nonNull(marketBriefing.getLimitDownCount())) {
+            facts.add("涨停" + marketBriefing.getLimitUpCount() + "家、跌停" + marketBriefing.getLimitDownCount() + "家");
+        }
+        // volumeVsMa5Pct 字段名沿用旧称，实际是较前一交易日的成交额变化
+        BigDecimal volumeChangePct = marketBriefing.getVolumeVsMa5Pct();
+        if (Objects.nonNull(volumeChangePct) && volumeChangePct.signum() != 0) {
+            facts.add("成交额比前一天" + (volumeChangePct.signum() > 0 ? "多" : "少")
+                    + volumeChangePct.abs().setScale(1, java.math.RoundingMode.HALF_UP) + "%");
+        }
+        if (facts.isEmpty()) {
+            return null;
+        }
+        String dateLabel = Objects.nonNull(marketBriefing.getAsOf()) ? marketBriefing.getAsOf().toString() : "上一交易日";
+        return dateLabel + " " + String.join("，", facts) + "。";
+    }
+
+    private String buildDirectionAdvice(List<MarketForecastDirectionResp> focusItems,
+                                        List<MarketForecastDirectionResp> riskItems,
+                                        MarketBriefingResp marketBriefing,
+                                        boolean themeDataReady) {
+        List<String> focusNames = new ArrayList<>();
+        for (MarketForecastDirectionResp focusItem : focusItems) {
+            if (Objects.nonNull(focusItem) && StringUtils.isNotBlank(focusItem.getName())) {
+                focusNames.add(focusItem.getName());
+            }
+            if (focusNames.size() >= 2) {
+                break;
+            }
+        }
+        String advice;
+        if (!focusNames.isEmpty()) {
+            advice = "先看" + String.join("和", focusNames) + "，高开不追";
+        } else if (themeDataReady) {
+            advice = "没有连续走强的板块，不追题材";
+        } else {
+            LocalDate latestThemeDate = resolveLatestThemeTradeDate(marketBriefing);
+            advice = Objects.nonNull(latestThemeDate)
+                    ? "板块行情只更新到" + latestThemeDate + "，板块方向缺数据"
+                    : "没有板块行情数据，板块方向缺数据";
+        }
+        for (MarketForecastDirectionResp riskItem : riskItems) {
+            if (Objects.nonNull(riskItem) && StringUtils.isNotBlank(riskItem.getName())) {
+                return advice + "；暂时回避" + riskItem.getName() + "。";
+            }
+        }
+        return advice + "。";
+    }
+
+    private LocalDate resolveLatestThemeTradeDate(MarketBriefingResp marketBriefing) {
+        LocalDate latestTradeDate = null;
+        for (MarketHotThemeItem hotThemeItem : resolveDirectionThemeItems(marketBriefing)) {
+            if (Objects.isNull(hotThemeItem) || Objects.isNull(hotThemeItem.getTradeDate())) {
+                continue;
+            }
+            if (Objects.isNull(latestTradeDate) || hotThemeItem.getTradeDate().isAfter(latestTradeDate)) {
+                latestTradeDate = hotThemeItem.getTradeDate();
+            }
+        }
+        return latestTradeDate;
+    }
+
+    private String formatSignedPct(BigDecimal pctChg) {
+        BigDecimal scaled = pctChg.setScale(2, java.math.RoundingMode.HALF_UP);
+        return (scaled.signum() > 0 ? "+" : "") + scaled.toPlainString() + "%";
     }
 
     private List<MarketForecastDirectionResp> buildForecastFocusItems(MarketBriefingResp marketBriefing,
@@ -476,16 +613,15 @@ public class DashboardCommandServiceImpl implements IDashboardCommandService {
             String latestPeriod = freshIntradayMarketData
                     ? "今天截至" + formatMarketDataTime(hotThemeItem.getSyncedAt())
                     : "最近一个交易日";
-            String reason = "最近3个交易日" + formatPlainChange(hotThemeItem.getPctChg3d())
-                    + "，最近5个交易日" + formatPlainChange(hotThemeItem.getPctChg5d())
-                    + "，" + latestPeriod + formatPlainChange(hotThemeItem.getPctChg()) + "。"
-                    + (newStrengthening ? "最近几天刚有起色" : "最近几天保持上涨")
-                    + "，不明显回落再关注。";
+            String reason = "近3日" + formatSignedPct(hotThemeItem.getPctChg3d())
+                    + "，近5日" + formatSignedPct(hotThemeItem.getPctChg5d())
+                    + "，" + latestPeriod + formatPlainChange(hotThemeItem.getPctChg()) + "；"
+                    + (newStrengthening ? "最近几天刚有起色" : "最近几天保持上涨") + "。";
             MarketForecastDirectionResp focusItem = MarketForecastDirectionResp.builder()
                     .name(themeName)
                     .reason(reason)
                     .watchStocks(watchStocks)
-                    .action("不明显回落再关注，高开时不要追")
+                    .action("高开不追，开盘后不跌破昨收再关注")
                     .build();
             if (newStrengthening) {
                 newStrengtheningItems.add(focusItem);
@@ -509,15 +645,14 @@ public class DashboardCommandServiceImpl implements IDashboardCommandService {
         return focusItems;
     }
 
-    private List<MarketForecastDirectionResp> buildForecastRiskItems(MarketBriefingResp marketBriefing,
-                                                                       MorningBriefingResp morningBriefing,
-                                                                       boolean asiaWeak,
-                                                                       boolean technologyPressure,
-                                                                       boolean freshIntradayMarketData) {
+    /**
+     * 回避方向只列真实板块；涨跌家数属于市场整体状态，放在预测正文里。
+     */
+    private List<MarketForecastDirectionResp> buildForecastRiskItems(boolean asiaWeak,
+                                                                       BigDecimal asiaAverage,
+                                                                       boolean technologyPressure) {
         List<MarketForecastDirectionResp> riskItems = new ArrayList<>();
         if (technologyPressure) {
-            BigDecimal asiaAverage = Objects.nonNull(morningBriefing)
-                    ? averageQuotePctChg(morningBriefing.getAsiaQuotes()) : null;
             String reason = "部分科技类板块最近3个和5个交易日都在下跌";
             if (asiaWeak) {
                 reason += "，亚太市场平均" + formatPlainChange(asiaAverage);
@@ -530,57 +665,41 @@ public class DashboardCommandServiceImpl implements IDashboardCommandService {
                     .action("等到不再下跌且重新上涨后再看，高开时不要追")
                     .build());
         }
-        if (riskItems.size() < 2 && Objects.nonNull(marketBriefing.getBreadthUp())
-                && Objects.nonNull(marketBriefing.getBreadthDown())
-                && marketBriefing.getBreadthDown() > marketBriefing.getBreadthUp()) {
-            riskItems.add(MarketForecastDirectionResp.builder()
-                    .name("弱势跟风题材")
-                    .reason((freshIntradayMarketData ? "盘中当前下跌家数 " : "昨日下跌家数 ")
-                            + marketBriefing.getBreadthDown() + " 高于上涨家数 "
-                            + marketBriefing.getBreadthUp())
-                    .watchStocks(List.of())
-                    .action("不因盘中瞬时拉升追入")
-                    .build());
-        }
         return riskItems;
     }
 
+    /**
+     * 观察条件只用能直接对照的数字：上一交易日的上涨家数、全市场一半家数和上证前高压力位。
+     */
     private List<CommandWatchConditionResp> buildForecastWatchConditions(MarketBriefingResp marketBriefing,
-                                                                            boolean asiaWeak,
-                                                                            boolean overnightWeak,
-                                                                            boolean technologyPressure,
-                                                                            boolean freshIntradayMarketData,
-                                                                            boolean themeDataReady) {
+                                                                            boolean freshIntradayMarketData) {
         List<CommandWatchConditionResp> watchConditions = new ArrayList<>();
-        if (Objects.nonNull(marketBriefing.getBreadthUp()) && Objects.nonNull(marketBriefing.getBreadthDown())) {
-            int requiredUpCount = (int) Math.ceil(marketBriefing.getBreadthDown() * 0.8D);
+        Integer breadthUp = marketBriefing.getBreadthUp();
+        Integer breadthDown = marketBriefing.getBreadthDown();
+        if (Objects.nonNull(breadthUp) && Objects.nonNull(breadthDown)) {
+            int totalCount = breadthUp + breadthDown
+                    + (Objects.nonNull(marketBriefing.getBreadthFlat()) ? marketBriefing.getBreadthFlat() : 0);
+            int halfCount = (totalCount + 1) / 2;
             String condition;
-            if (marketBriefing.getBreadthDown() > marketBriefing.getBreadthUp()) {
-                condition = freshIntradayMarketData
-                        ? "上涨股票达到 " + requiredUpCount + " 家以上，说明盘中跌势有所缓和"
-                        : "上涨股票达到 " + requiredUpCount + " 家以上，说明市场比昨天有所好转";
+            if (freshIntradayMarketData) {
+                condition = breadthDown > breadthUp
+                        ? "上涨家数回到 " + halfCount + " 家以上才算转强"
+                        : "上涨家数跌破 " + halfCount + " 家说明转弱";
+            } else if (breadthDown > breadthUp) {
+                condition = "超过上一交易日的 " + breadthUp + " 家才算好转，超过 " + halfCount + " 家才算转强";
             } else {
-                condition = freshIntradayMarketData
-                        ? "上涨股票持续多于下跌股票，说明盘中表现仍偏强"
-                        : "上涨股票继续多于下跌股票，说明开盘后表现仍偏强";
+                condition = "保持在 " + halfCount + " 家以上说明强势还在，跌破就转弱";
             }
             watchConditions.add(CommandWatchConditionResp.builder()
                     .title("上涨家数")
                     .condition(condition)
                     .build());
         }
-        if (technologyPressure) {
+        BigDecimal resistance = marketBriefing.getShanghaiKeyResistance();
+        if (Objects.nonNull(resistance)) {
             watchConditions.add(CommandWatchConditionResp.builder()
-                    .title("科技板块")
-                    .condition("科技成长最近3个和5个交易日都转为上涨，且开盘后不再扩大跌幅，再取消回避")
-                    .build());
-        }
-        if (!themeDataReady) {
-            watchConditions.add(CommandWatchConditionResp.builder()
-                    .title("板块数据")
-                    .condition(freshIntradayMarketData
-                            ? "更新今天的板块行情后，再看哪些板块正在上涨"
-                            : "更新同一交易日的板块行情后，再看哪些板块值得关注")
+                    .title("上证压力位")
+                    .condition("前高 " + formatNumber(resistance) + "，站上之前不加仓")
                     .build());
         }
         return watchConditions;

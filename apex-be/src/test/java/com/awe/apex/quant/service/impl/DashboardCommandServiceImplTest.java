@@ -134,8 +134,12 @@ class DashboardCommandServiceImplTest {
         assertEquals(List.of("中国神华"),
                 command.getPreMarketSummary().getForecast().getFocusItems().get(0).getWatchStocks());
         assertEquals("科技成长", command.getPreMarketSummary().getForecast().getRiskItems().get(0).getName());
-        assertTrue(command.getPreMarketSummary().getForecast().getWatchConditions().get(0)
-                .getCondition().contains("上涨股票"));
+        assertTrue(command.getPreMarketSummary().getForecast().getMarketOutlook()
+                .contains("纳斯达克-0.30%，恒生科技-3.61%"));
+        assertTrue(command.getPreMarketSummary().getForecast().getMarketOutlook()
+                .contains("涨1200家、跌3300家，涨停35家、跌停8家"));
+        assertEquals("超过上一交易日的 1200 家才算好转，超过 2250 家才算转强",
+                command.getPreMarketSummary().getForecast().getWatchConditions().get(0).getCondition());
     }
 
     @Test
@@ -171,14 +175,13 @@ class DashboardCommandServiceImplTest {
                 .build());
 
         MarketForecastResp forecast = command.getPreMarketSummary().getForecast();
-        assertEquals("预计开盘变化不大。开盘后先看CPO概念和液冷服务器，不明显回落再关注；"
-                        + "暂时回避科技成长。",
+        assertEquals("预计开盘变化不大：纳斯达克+0.20%，恒生科技-0.20%。"
+                        + "2026-08-17 涨1200家、跌3300家，涨停35家、跌停8家。"
+                        + "先看CPO概念和液冷服务器，高开不追；暂时回避科技成长。",
                 forecast.getMarketOutlook());
-        assertEquals("最近3个交易日上涨4.05%，最近5个交易日下跌0.48%，最近一个交易日上涨6.50%。"
-                        + "最近几天刚有起色，不明显回落再关注。",
+        assertEquals("近3日+4.05%，近5日-0.48%，最近一个交易日上涨6.50%；最近几天刚有起色。",
                 forecast.getFocusItems().get(0).getReason());
-        assertEquals("最近3个交易日上涨1.30%，最近5个交易日上涨0.10%，最近一个交易日上涨1.99%。"
-                        + "最近几天保持上涨，不明显回落再关注。",
+        assertEquals("近3日+1.30%，近5日+0.10%，最近一个交易日上涨1.99%；最近几天保持上涨。",
                 forecast.getFocusItems().get(1).getReason());
         assertEquals("部分科技类板块最近3个和5个交易日都在下跌。",
                 forecast.getRiskItems().get(0).getReason());
@@ -232,10 +235,8 @@ class DashboardCommandServiceImplTest {
         assertTrue(command.getPreMarketSummary().getForecast().getFocusItems().isEmpty());
         assertTrue(command.getPreMarketSummary().getForecast().getRiskItems().stream()
                 .noneMatch(item -> "科技成长".equals(item.getName())));
-        assertTrue(command.getPreMarketSummary().getForecast().getWatchConditions().stream()
-                .anyMatch(item -> "板块表现".equals(item.getTitle())));
-        assertTrue(command.getPreMarketSummary().getForecast().getWatchConditions().stream()
-                .anyMatch(item -> item.getCondition().contains("最近3个交易日开始上涨")));
+        assertTrue(command.getPreMarketSummary().getForecast().getMarketOutlook()
+                .contains("没有连续走强的板块，不追题材"));
         assertFalse(command.getPreMarketSummary().getForecast().getMarketOutlook().contains("昨日强势"));
     }
 
@@ -358,8 +359,8 @@ class DashboardCommandServiceImplTest {
                 .build());
 
         assertTrue(command.getPreMarketSummary().getForecast().getFocusItems().isEmpty());
-        assertTrue(command.getPreMarketSummary().getForecast().getWatchConditions().stream()
-                .anyMatch(item -> "板块数据".equals(item.getTitle())));
+        assertTrue(command.getPreMarketSummary().getForecast().getMarketOutlook()
+                .contains("暂不判断板块方向"));
     }
 
     @Test
@@ -756,6 +757,50 @@ class DashboardCommandServiceImplTest {
                 OperationGuideStatusEnum.WAIT, 1);
         assertTrue(command.getPreMarketSummary().getHeadline().contains("目标交易日决策尚未生成"));
         assertTrue(command.getOperationGuide().getSummary().contains("重算决策"));
+    }
+
+    @Test
+    void shouldUseA50AndExplainMissingThemeDataWithoutFakeRiskDirection() {
+        MarketBriefingResp marketBriefing = market(PREVIOUS_TRADE_DATE, "GREEN", List.of("煤炭开采"));
+        marketBriefing.setBreadthUp(439);
+        marketBriefing.setBreadthDown(4926);
+        marketBriefing.setBreadthFlat(35);
+        marketBriefing.setShanghaiKeyResistance(new BigDecimal("3420.50"));
+        marketBriefing.setHotThemeItems(List.of(
+                MarketHotThemeItem.builder().name("煤炭开采").pctChg(new BigDecimal("2.17"))
+                        .pctChg3d(new BigDecimal("3.40")).pctChg5d(new BigDecimal("4.12"))
+                        .tradeDate(PREVIOUS_TRADE_DATE.minusDays(1)).build()
+        ));
+        OvernightMarketQuote staleAsiaQuote = quote("N225", "日经225", "-2.10");
+        staleAsiaQuote.setQuoteTime(PREVIOUS_TRADE_DATE.atTime(14, 0));
+
+        DashboardCommandResp command = service.build(DashboardCommandContextBO.builder()
+                .currentTime(TRADE_DATE.atTime(7, 30))
+                .marketBriefing(marketBriefing)
+                .morningBriefing(MorningBriefingResp.builder()
+                        .tradeDate(TRADE_DATE)
+                        .dataLevel("GREEN")
+                        .ftseA50Future(quote("CN0Y", "富时A50", "-0.80"))
+                        .indexQuotes(List.of(quote("usIXIC", "纳斯达克", "0.10")))
+                        .asiaQuotes(List.of(staleAsiaQuote))
+                        .build())
+                .decision(DecisionTodayResp.builder()
+                        .actionDate(TRADE_DATE)
+                        .dataAsOf(PREVIOUS_TRADE_DATE)
+                        .generated(true)
+                        .build())
+                .build());
+
+        MarketForecastResp forecast = command.getPreMarketSummary().getForecast();
+        assertTrue(forecast.getMarketOutlook().startsWith("预计低开：A50期货-0.80%，纳斯达克+0.10%。"));
+        assertFalse(forecast.getMarketOutlook().contains("日经225"), "上一交易日的亚太报价不算盘前新信息");
+        assertTrue(forecast.getMarketOutlook().contains("亚太还没开盘"));
+        assertTrue(forecast.getMarketOutlook().contains(
+                "板块行情只更新到" + PREVIOUS_TRADE_DATE.minusDays(1) + "，板块方向缺数据"));
+        assertTrue(forecast.getRiskItems().isEmpty(), "涨跌家数不能包装成回避板块");
+        assertEquals("超过上一交易日的 439 家才算好转，超过 2700 家才算转强",
+                forecast.getWatchConditions().get(0).getCondition());
+        assertEquals("前高 3420.5，站上之前不加仓", forecast.getWatchConditions().get(1).getCondition());
     }
 
     private MarketBriefingResp readyMarket() {
