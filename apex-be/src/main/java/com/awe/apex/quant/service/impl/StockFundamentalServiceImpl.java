@@ -38,6 +38,10 @@ public class StockFundamentalServiceImpl implements IStockFundamentalService {
     private static final String BALANCE_STATEMENT = "balance";
     private static final String OPERATING_CASH_FLOW_ITEM = "经营活动产生的现金流量净额";
     private static final String CAPITAL_EXPENDITURE_ITEM = "购建固定资产、无形资产和其他长期资产支付的现金";
+    /**
+     * 新浪报表口径的资本开支科目名，比通用口径多一个「所」字
+     */
+    private static final String CAPITAL_EXPENDITURE_ITEM_SINA = "购建固定资产、无形资产和其他长期资产所支付的现金";
     private static final String ACCOUNTS_RECEIVABLE_ITEM = "应收账款";
 
     @Resource
@@ -152,6 +156,10 @@ public class StockFundamentalServiceImpl implements IStockFundamentalService {
             }
             BigDecimal capitalExpenditure = findReportValue(reportItems, CASHFLOW_STATEMENT, reportDate,
                     CAPITAL_EXPENDITURE_ITEM);
+            if (Objects.isNull(capitalExpenditure)) {
+                capitalExpenditure = findReportValue(reportItems, CASHFLOW_STATEMENT, reportDate,
+                        CAPITAL_EXPENDITURE_ITEM_SINA);
+            }
             if (Objects.nonNull(capitalExpenditure)) {
                 capitalExpenditure = capitalExpenditure.abs();
             }
