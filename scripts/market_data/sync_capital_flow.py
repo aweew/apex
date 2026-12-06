@@ -405,11 +405,20 @@ def sync_stock_fund_flow(
 ) -> int:
     """同步当日个股资金流排名，空结果不修改数据库。"""
     try:
-        frame = fetch_with_retry(
-            lambda: akshare_client.stock_individual_fund_flow_rank(indicator="今日"),
-            "个股资金流",
-        )
-        rows = parse_stock_fund_flow_rows(frame, trade_date or recent_trade_date())
+        target_date = trade_date or recent_trade_date()
+        try:
+            frame = fetch_with_retry(
+                lambda: akshare_client.stock_individual_fund_flow_rank(indicator="今日"),
+                "个股资金流",
+            )
+            rows = parse_stock_fund_flow_rows(frame, target_date)
+        except Exception as em_ex:
+            # 东财 push2 被拒时降级新浪：只有主力口径，超大/大/中/小单为空
+            import sina_market
+
+            print(f"个股资金流东财失败，降级新浪：{em_ex}", file=sys.stderr)
+            rows = [dict(r, trade_date=target_date) for r in sina_market.fetch_stock_fund_flow()]
+            print(f"个股资金流使用新浪降级，行数={len(rows)}")
         if not rows:
             print("个股资金流结果为空，保留旧快照")
             return 0

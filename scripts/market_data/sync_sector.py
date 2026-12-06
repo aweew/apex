@@ -332,6 +332,19 @@ def fetch_board_spot(board_type: str) -> List[Dict[str, Any]]:
             return rows
     except Exception as ex:
         last_err = ex
+
+    # 东财 clist 被拒时降级新浪，板块代码改用新浪口径（new_xxx / gn_xxx）
+    try:
+        import sina_market
+
+        rows = sina_market.fetch_board_spot(board_type)
+        for r in rows:
+            r["source"] = sina_market.SOURCE
+        if rows:
+            print(f"{board_type} 使用新浪降级成功，行数={len(rows)}")
+            return rows
+    except Exception as ex:
+        last_err = ex
     raise RuntimeError(f"{board_type} 板块行情拉取失败: {last_err}")
 
 
@@ -381,14 +394,14 @@ def upsert_basic(conn, board_type: str, items: Sequence[Dict[str, Any]]) -> int:
         return 0
     sql = """
     INSERT INTO sector_basic (code, name, board_type, source, create_time, update_time, deleted)
-    VALUES (%s, %s, %s, 'eastmoney', NOW(), NOW(), 0)
+    VALUES (%s, %s, %s, %s, NOW(), NOW(), 0)
     ON DUPLICATE KEY UPDATE
       name = VALUES(name),
       source = VALUES(source),
       update_time = NOW(),
       deleted = 0
     """
-    params = [(it["code"], it["name"], board_type) for it in items]
+    params = [(it["code"], it["name"], board_type, it.get("source") or "eastmoney") for it in items]
     with conn.cursor() as cur:
         cur.executemany(sql, params)
     return len(params)
@@ -854,6 +867,10 @@ def _fetch_em_constituents(sector_code: str) -> List[Dict[str, Any]]:
 def fetch_constituents(board_type: str, sector_code: str, sector_name: str) -> List[Dict[str, Any]]:
     symbol = sector_code or sector_name
     last_err = None
+    if sector_code and not sector_code.upper().startswith("BK"):
+        import sina_market
+
+        return sina_market.fetch_constituents(sector_code)
     try:
         rows = _fetch_em_constituents(sector_code)
         if rows:
@@ -921,7 +938,9 @@ def sync_quote_types(
             print(f"拉取 {source_key} 行情...")
             try:
                 spots = fetch_board_spot(source_key)
-                fund_map = fetch_fund_flow_by_name(source_key)
+                is_sina = bool(spots) and spots[0].get("source") == "sina"
+                # 新浪行已带板块资金流，不再走东财资金流接口
+                fund_map = {} if is_sina else fetch_fund_flow_by_name(source_key)
                 for it in spots:
                     if it["name"] in fund_map:
                         it["net_inflow"] = fund_map[it["name"]]

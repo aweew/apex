@@ -340,6 +340,41 @@ class SyncCapitalFlowTransactionTest(unittest.TestCase):
         self.assertEqual(0, sleep.call_count)
         self.assertEqual(1, connection.commit_count)
 
+    def test_stock_fund_flow_falls_back_to_sina_when_eastmoney_fails(self):
+        import sina_market
+
+        connection = FakeConnection()
+
+        class BlockedAkshare:
+
+            def stock_individual_fund_flow_rank(self, **kwargs):
+                raise ConnectionError("Remote end closed connection")
+
+        sina_rows = [{
+            "code": "600519",
+            "name": "贵州茅台",
+            "pct_chg": Decimal("2.1542"),
+            "main_net_inflow": Decimal("1906379514.94"),
+            "main_net_inflow_pct": Decimal("22.4476"),
+            "super_large_net_inflow": None,
+            "large_net_inflow": None,
+            "medium_net_inflow": None,
+            "small_net_inflow": None,
+        }]
+        with patch.dict(os.environ, {
+            key: "" for key in sync_capital_flow.PROXY_ENV_KEYS
+        }, clear=False), patch.object(sync_capital_flow.time_module, "sleep"), \
+                patch.object(sina_market, "fetch_stock_fund_flow", return_value=sina_rows), \
+                redirect_stdout(StringIO()):
+            row_count = sync_capital_flow.sync_stock_fund_flow(
+                connection,
+                BlockedAkshare(),
+                trade_date=date(2026, 12, 4),
+            )
+
+        self.assertEqual(1, row_count)
+        self.assertEqual(1, connection.commit_count)
+
     def test_dragon_tiger_empty_akshare_response_preserves_old_snapshot(self):
         connection = FakeConnection()
 
