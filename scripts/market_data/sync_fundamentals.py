@@ -47,6 +47,23 @@ STATEMENT_MAP = {
     "cashflow": "现金流量表",
 }
 
+# 三大报表只落库这些科目（新浪口径名称），其余科目后端未使用，全量存储约 19G。
+REPORT_ITEM_WHITELIST = {
+    "profit": {"营业总收入", "研发费用", "归属于母公司所有者的净利润"},
+    "balance": {
+        "应收账款", "存货", "货币资金", "商誉", "资产总计", "负债合计",
+        "归属于母公司股东权益合计", "短期借款", "长期借款", "合同负债", "预收款项",
+    },
+    "cashflow": {
+        "经营活动产生的现金流量净额",
+        "购建固定资产、无形资产和其他长期资产所支付的现金",
+        "购建固定资产、无形资产和其他长期资产支付的现金",
+        "分配股利、利润或偿付利息所支付的现金",
+    },
+}
+# 报表明细只保留该日期之后的报告期，与日线起点对齐
+REPORT_ITEM_MIN_DATE = date(2018, 1, 1)
+
 
 def load_env() -> None:
     if load_dotenv is not None:
@@ -311,7 +328,7 @@ def upsert_indicators(conn, code: str, rows: List[Dict[str, Any]]) -> int:
                 parse_number(get_col(row, "资产负债率(%)")),
                 parse_number(get_col(row, "流动比率")),
                 parse_number(get_col(row, "速动比率")),
-                row_payload(row),
+                None,  # payload 原始 JSON 无人读取，不再落库
                 "akshare",
             )
         )
@@ -405,13 +422,14 @@ def upsert_report_items(
                 report_date = parse_date(row[dk])
                 if report_date:
                     break
-        if not report_date:
+        if not report_date or report_date < REPORT_ITEM_MIN_DATE:
             continue
+        allowed = REPORT_ITEM_WHITELIST.get(statement_type, set())
         for key, val in row.items():
             if key in date_keys:
                 continue
             item_name = str(key).strip()
-            if not item_name:
+            if not item_name or item_name not in allowed:
                 continue
             if is_empty(val):
                 continue
